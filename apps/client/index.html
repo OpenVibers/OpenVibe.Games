@@ -349,6 +349,18 @@
         transition:
           transform 0.15s ease,
           box-shadow 0.15s ease;
+        position: relative;
+      }
+      /* 2026-11-28: the glow breathes on a layer of its own (only its opacity changes, which the compositor draws). The
+         button's own box-shadow changed every frame, and six buttons repainted the whole page while it sat still. */
+      .play-cta::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+        box-shadow: 0 8px 48px rgba(var(--accent-rgb, 59, 130, 246), 0.7);
+        opacity: 0;
         animation: pulse 2.6s ease-in-out infinite;
       }
       .play-cta:hover {
@@ -393,10 +405,10 @@
       @keyframes pulse {
         0%,
         100% {
-          box-shadow: 0 8px 30px rgba(var(--accent-rgb, 59, 130, 246), 0.4);
+          opacity: 0;
         }
         50% {
-          box-shadow: 0 8px 48px rgba(var(--accent-rgb, 59, 130, 246), 0.7);
+          opacity: 1;
         }
       }
       /* ── the home on a phone ──
