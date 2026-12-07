@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
@@ -50,6 +51,26 @@ import { legalHandler } from './legalPages.js'
 import { updatesHandler } from './updatesPage.js'
 import { indexnowHandler, type SharedIndexNow } from './indexnow.js'
 import { httpMetricsText, observeRequest } from './telemetryRoute.js'
+
+/** A page with its tag, or a 304 for a reader who has this one already: pages are `no-cache` (always asked for again), and without
+ *  a tag every visit and every crawl fetched the whole page. */
+function sendPage(
+  req: IncomingMessage,
+  res: ServerResponse,
+  body: string,
+  headers: Record<string, string>,
+): void {
+  const etag = `W/"${createHash('sha256').update(body).digest('base64url').slice(0, 22)}"`
+  const known = String(req.headers['if-none-match'] ?? '').split(/,\s*/)
+  if (known.includes(etag) || known.includes('*')) {
+    const { 'content-type': _type, ...kept } = headers
+    res.writeHead(304, { ...kept, etag })
+    res.end()
+    return
+  }
+  res.writeHead(200, { ...headers, etag, 'content-length': String(Buffer.byteLength(body)) })
+  res.end(req.method === 'HEAD' ? undefined : body)
+}
 
 /** The portal page with its JSON-LD, built once per file version: the game server's event loop never reads the file
  *  per request (a new build changes the mtime and rebuilds it once). */
@@ -335,7 +356,7 @@ export function createHttpServer(
   const serveIndexNow = indexnow ? indexnowHandler(indexnow) : null
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = (req.url ?? '/').split('?')[0] ?? '/'
-    observeRequest(req, res, url)   // request telemetry (telemetryRoute.ts): a no-op until main.ts calls telemetry.init()
+    observeRequest(req, res, url) // request telemetry (telemetryRoute.ts): a no-op until main.ts calls telemetry.init()
     // Host-based routing: play.openvibe.games serves the game at its root
     // (the apex root is the games portal). Everything else — /assets,
     // /map.json, /api, /auth, websockets — behaves identically on both.
@@ -377,7 +398,12 @@ export function createHttpServer(
     if (!playHost && serveUpdates(req, res)) return
     const requestedMapPlace = new URL(req.url ?? '/', 'http://games.local').searchParams.get('game')
     const resolvedMapPath = mapPathFor ? mapPathFor(requestedMapPlace ?? defaultPlaceId) : mapPath
-    if (url === '/map.json' && requestedMapPlace && requestedMapPlace !== defaultPlaceId && !resolvedMapPath) {
+    if (
+      url === '/map.json' &&
+      requestedMapPlace &&
+      requestedMapPlace !== defaultPlaceId &&
+      !resolvedMapPath
+    ) {
       res.writeHead(404, { 'content-type': 'application/json', 'cache-control': 'no-store' })
       res.end('{"error":"no_editor_map"}')
       return
@@ -925,7 +951,13 @@ export function createHttpServer(
       // ?place=<id>: the world gauges of that place's rooms only (the process hosts several places).
       const place = new URLSearchParams((req.url ?? '').split('?')[1] ?? '').get('place')
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify(place && /^[a-z0-9-]{1,64}$/.test(place) ? metrics.placeSnapshot(place) : metrics.snapshot()))
+      res.end(
+        JSON.stringify(
+          place && /^[a-z0-9-]{1,64}$/.test(place)
+            ? metrics.placeSnapshot(place)
+            : metrics.snapshot(),
+        ),
+      )
       return
     }
     // Every API route has answered above; what is left under /api is unknown.
@@ -999,7 +1031,13 @@ export function createHttpServer(
       res.end()
       return
     }
-    if (url === '/play/' || url === '/editor/' || url === '/achievements/' || url === '/leaderboards/' || url === '/developers/') {
+    if (
+      url === '/play/' ||
+      url === '/editor/' ||
+      url === '/achievements/' ||
+      url === '/leaderboards/' ||
+      url === '/developers/'
+    ) {
       res.writeHead(301, { location: url.slice(0, -1) })
       res.end()
       return
@@ -1059,13 +1097,11 @@ export function createHttpServer(
         // The portal has a Markdown twin, so the page names it (the agent layer's discovery tags).
         const canonical = canonicalOf(page) ?? `${DEFAULT_PORTAL_URL.replace(/\/+$/, '')}/`
         const body = addAgentHead(page, canonical)
-        res.writeHead(200, {
+        sendPage(req, res, body, {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-cache',
-          'content-length': String(Buffer.byteLength(body)),
           link: agentLinkFor(canonical),
         })
-        res.end(req.method === 'HEAD' ? undefined : body)
       })
       return
     }
@@ -1077,17 +1113,15 @@ export function createHttpServer(
       if (page) {
         const canonical = canonicalOf(page) ?? `${DEFAULT_PORTAL_URL.replace(/\/+$/, '')}/`
         const body = addAgentHead(page, canonical)
-        res.writeHead(200, {
+        sendPage(req, res, body, {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-cache',
-          'content-length': String(Buffer.byteLength(body)),
           link: agentLinkFor(canonical),
           // The embeddable surf route keeps its frame rule on this path too (it is play.html).
           ...(url === '/surf/embed'
             ? { 'content-security-policy': "frame-ancestors https://openvibe.surf 'self'" }
             : {}),
         })
-        res.end(req.method === 'HEAD' ? undefined : body)
         return
       }
     }
@@ -1116,8 +1150,7 @@ export function createHttpServer(
       // play.html and editor.html are build output too: their /shared/ references
       // get the pinned file's hash so the browser can keep it for a year.
       const body = versionSharedRefs(readFileSync(filePath, 'utf8'))
-      res.writeHead(200, { ...headers, 'content-length': String(Buffer.byteLength(body)) })
-      res.end(req.method === 'HEAD' ? undefined : body)
+      sendPage(req, res, body, headers)
       return
     }
     res.writeHead(200, headers)

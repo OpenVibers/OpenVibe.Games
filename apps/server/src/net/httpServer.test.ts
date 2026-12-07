@@ -79,8 +79,14 @@ beforeAll(async () => {
   const dist = join(dir, 'dist')
   mkdirSync(join(dist, 'assets', 'tex'), { recursive: true })
   // A real page has a head to carry the discovery tags into (the agent layer adds them there).
-  writeFileSync(join(dist, 'index.html'), '<!doctype html><html><head><title>portal page</title></head><body><h1>portal page</h1></body></html>')
-  writeFileSync(join(dist, 'play.html'), '<!doctype html><html><head><title>game page</title></head><body><h1>game page</h1></body></html>')
+  writeFileSync(
+    join(dist, 'index.html'),
+    '<!doctype html><html><head><title>portal page</title></head><body><h1>portal page</h1></body></html>',
+  )
+  writeFileSync(
+    join(dist, 'play.html'),
+    '<!doctype html><html><head><title>game page</title></head><body><h1>game page</h1></body></html>',
+  )
   writeFileSync(join(dist, 'editor.html'), '<!doctype html><title>editor page</title>')
   writeFileSync(join(dist, 'achievements.html'), '<!doctype html><title>achievements page</title>')
   writeFileSync(join(dist, 'leaderboards.html'), '<!doctype html><title>leaderboards page</title>')
@@ -151,6 +157,20 @@ describe('real routes on the apex', () => {
     expect(r.headers['cache-control']).toBe('no-cache')
     expect(r.body).toContain(marker)
   })
+
+  it.each(['/', '/play', '/editor', '/leaderboards'])(
+    '%s costs nothing on a second visit while it is unchanged',
+    async (path) => {
+      const first = await send(path)
+      const etag = String(first.headers.etag)
+      expect(etag).toMatch(/^W\/".{22}"$/)
+      const again = await send(path, { headers: { 'if-none-match': etag } })
+      expect([again.status, again.body, again.headers.etag]).toEqual([304, '', etag])
+      expect(again.headers['cache-control']).toBe('no-cache')
+      const other = await send(path, { headers: { 'if-none-match': 'W/"another"' } })
+      expect(other.status).toBe(200)
+    },
+  )
 
   it('sends the old board page to Leaderboards with its game and period', async () => {
     const r = await send('/leaderboard.html?game=salvage-rush&period=week')
@@ -427,7 +447,11 @@ describe('the agent layer', () => {
       expect(r.status).toBe(200)
       expect(r.headers['content-type']).toBe('application/json; charset=utf-8')
       const d = JSON.parse(r.body)
-      expect(d).toMatchObject({ id: 'games', site: 'openvibe.games', home: 'https://openvibe.games' })
+      expect(d).toMatchObject({
+        id: 'games',
+        site: 'openvibe.games',
+        home: 'https://openvibe.games',
+      })
       expect(d.api).toBe('https://openvibe.games/api')
       expect(d.policy.auth).toEqual(['none', 'Network OIDC'])
     }
@@ -456,8 +480,12 @@ describe('the agent layer', () => {
   it('names the twin on the HTML page, and answers a markdown preference', async () => {
     // The portal names its twin: the stub pages carry no canonical, so the apex root is the fallback.
     const page = await send('/')
-    expect(page.headers.link).toContain('<https://openvibe.games/index.md>; rel="alternate"; type="text/markdown"')
-    expect(page.body).toContain('<link rel="alternate" type="text/markdown" href="https://openvibe.games/index.md">')
+    expect(page.headers.link).toContain(
+      '<https://openvibe.games/index.md>; rel="alternate"; type="text/markdown"',
+    )
+    expect(page.body).toContain(
+      '<link rel="alternate" type="text/markdown" href="https://openvibe.games/index.md">',
+    )
     expect(page.body).toContain('<link rel="describedby" href="https://openvibe.games/llms.txt">')
     const md = await send('/play', { headers: { accept: 'text/markdown' } })
     expect(md.headers['content-type']).toBe('text/markdown; charset=utf-8')
