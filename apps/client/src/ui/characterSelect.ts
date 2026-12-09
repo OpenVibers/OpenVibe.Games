@@ -1,5 +1,6 @@
 import { MAX_CHARACTERS, type Appearance } from '@openvibe/protocol'
 import { GAME_PROMISE } from './gamePromise.js'
+import type { GameBrand } from './gameBrand.js'
 
 /**
  * Character select: your characters in this game, and a "New character" button. There is no slot count to unlock
@@ -17,15 +18,21 @@ export function characterSelect(
   uiRoot: HTMLElement,
   characters: CharacterInfo[],
   authed: boolean,
+  brand?: GameBrand,
 ): Promise<{ slot: number; existing: CharacterInfo | null }> {
   return new Promise((resolve) => {
     const overlay = document.createElement('div')
     overlay.className = 'customize-overlay'
     const panel = document.createElement('div')
     panel.className = 'customize-panel'
-    panel.innerHTML =
-      '<h1>CHOOSE YOUR SCRAPPER</h1>' +
-      '<p class="char-onesentence">Pick a scrapper and press Play — you are in the world in a moment.</p>'
+    // The screen names its game (12-09, UI note #299: Salvage Rush opened on "CHOOSE YOUR SCRAPPER"). Scraplandia keeps
+    // its own heading; another game or a creator world shows its title (HTML-safe from gameBrand).
+    const own = !brand || brand.title === 'SCRAPLANDIA'
+    panel.innerHTML = own
+      ? '<h1>CHOOSE YOUR SCRAPPER</h1>' +
+        '<p class="char-onesentence">Pick a scrapper and press Play — you are in the world in a moment.</p>'
+      : `<h1>${brand.title}</h1>` +
+        '<p class="char-onesentence">Pick a character and press Play: you are in the game in a moment.</p>'
     const pick = (slot: number, existing: CharacterInfo | null) => {
       overlay.remove()
       resolve({ slot, existing })
