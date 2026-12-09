@@ -36,3 +36,15 @@ describe('a panel never takes the canvas\'s room', () => {
     expect(capSize(260, 0)).toBe(260)
   })
 })
+
+// UI note #241 (12-09): at 320x480 the map was 16 px tall: the wrapped toolbar took three rows and the site's footer
+// about 165 px. On a phone the toolbar is one sideways-scrolling row and the footer goes (229 px of map, measured).
+describe('the map keeps its room on a short phone', () => {
+  it('the phone toolbar scrolls sideways instead of wrapping, and the footer goes on a phone or a short window', async () => {
+    const { readFileSync } = await import('node:fs')
+    const css = readFileSync(new URL('../editor.css', import.meta.url), 'utf8')
+    const phone = css.slice(css.indexOf('@media (max-width: 700px) {'))
+    expect(phone).toMatch(/\.toolbar \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;[^}]*overflow-y: hidden;/)
+    expect(css).toMatch(/@media \(max-width: 700px\), \(max-height: 560px\) \{\s*#ov-footer \{\s*display: none;/)
+  })
+})
