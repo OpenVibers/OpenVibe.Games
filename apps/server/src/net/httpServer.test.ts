@@ -353,6 +353,13 @@ describe('play.openvibe.games', () => {
     expect(r.headers.location).toBe('/')
   })
 
+  // UI note #299 (12-09): the game a link asks for survives the redirect.
+  it.each(['/play', '/play/', '/play.html'])('%s?game=salvage-rush keeps the game', async (path) => {
+    const r = await send(`${path}?game=salvage-rush`, { host: PLAY })
+    expect(r.status).toBe(301)
+    expect(r.headers.location).toBe('/?game=salvage-rush')
+  })
+
   it('serves the editor, assets, map and health like the apex', async () => {
     expect((await send('/editor', { host: PLAY })).body).toContain('editor page')
     expect((await send(ASSET, { host: PLAY })).status).toBe(200)

@@ -1019,15 +1019,18 @@ export function createHttpServer(
       notFound()
       return
     }
+    // A redirect keeps the query: ?game=salvage-rush chooses the game (12-09, UI note #299: play.openvibe.games/play?game=
+    // salvage-rush went to / and started Scraplandia).
+    const query = (req.url ?? '').slice(url.length)
     if (url === '/play.html' || url === '/editor.html') {
       res.writeHead(301, {
-        location: url === '/play.html' ? (playHost ? '/' : '/play') : '/editor',
+        location: (url === '/play.html' ? (playHost ? '/' : '/play') : '/editor') + query,
       })
       res.end()
       return
     }
     if (playHost && (url === '/play' || url === '/play/')) {
-      res.writeHead(301, { location: '/' })
+      res.writeHead(301, { location: `/${query}` })
       res.end()
       return
     }
