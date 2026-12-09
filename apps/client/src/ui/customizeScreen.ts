@@ -18,6 +18,7 @@ import {
 } from '@openvibe/protocol'
 import { Avatar } from '../render/avatar/avatar.js'
 import { HAIR_COLORS, OUTFIT_COLORS, SKIN_TONES } from '../render/avatar/palettes.js'
+import { gameBrand, type GameBrand } from './gameBrand.js'
 
 /**
  * Pre-join character customization: a live 3D preview of the parametric
@@ -30,6 +31,7 @@ export function customizeScreen(
   uiRoot: HTMLElement,
   savedName: string | null,
   guest = false,
+  brand: GameBrand = gameBrand(null),
 ): Promise<{ name: string; appearance: Appearance; releaseCamera: () => void }> {
   return new Promise((resolve) => {
     let appearance = loadAppearance()
@@ -142,7 +144,7 @@ export function customizeScreen(
     overlay.className = 'customize-overlay'
     overlay.innerHTML = `
       <div class="customize-panel">
-        <h1>SCRAPLANDIA</h1>
+        <h1>${brand.title}</h1>
         <input id="cname" maxlength="24" placeholder="scrapper name" value="${savedName ?? ''}" />
         <div class="cust-row" id="row-body"></div>
         <div class="cust-label">Skin</div><div class="cust-row" id="row-skin"></div>
@@ -156,7 +158,7 @@ export function customizeScreen(
         <div class="cust-label">Shoes</div><div class="cust-row" id="row-shoes"></div>
         <div class="cust-actions">
           <button id="btn-random">🎲 Randomize</button>
-          <button id="btn-join" class="primary">Enter the Yard</button>
+          <button id="btn-join" class="primary">${brand.enter}</button>
           ${
             guest
               ? '<div class="cust-guest-note">⚠️ You are creating a <b>guest</b> scrapper. ' +

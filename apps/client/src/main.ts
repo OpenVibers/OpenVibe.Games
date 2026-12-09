@@ -78,6 +78,7 @@ import { Viewmodel } from './render/viewmodel.js'
 import { ClientState } from './state/clientState.js'
 import { characterSelect, type CharacterInfo } from './ui/characterSelect.js'
 import { customizeScreen } from './ui/customizeScreen.js'
+import { gameBrand } from './ui/gameBrand.js'
 import { Hud } from './ui/hud.js'
 import { GameConsole } from './ui/console.js'
 import { IconFactory } from './ui/iconFactory.js'
@@ -156,15 +157,16 @@ async function start(): Promise<void> {
   }
   // How a creator world is seen (migration 0017): 'top' looks straight down on the player, a 2D view of the same world.
   const ssoToken = localStorage.getItem('ovg_sso')
-  const worldView: Promise<'3d' | 'top'> = worldId
+  // The same read gives the world's title, for its character screen (ui/gameBrand.ts).
+  const worldInfo: Promise<{ view?: string; title?: string }> = worldId
     ? fetch(`/api/worlds/${worldId}`, {
         cache: 'no-store',
         ...(ssoToken ? { headers: { authorization: `Bearer ${ssoToken}` } } : {}),
       })
-        .then((r) => (r.ok ? (r.json() as Promise<{ view?: string }>) : {}))
-        .then((w: { view?: string }) => (w.view === 'top' ? 'top' : '3d'))
-        .catch(() => '3d' as const)
-    : Promise.resolve('3d')
+        .then((r) => (r.ok ? (r.json() as Promise<{ view?: string; title?: string }>) : {}))
+        .catch(() => ({}))
+    : Promise.resolve({})
+  const worldView: Promise<'3d' | 'top'> = worldInfo.then((w) => (w.view === 'top' ? 'top' : '3d'))
   // Fetch the active definition set before constructing game systems or sending hello.
   // A fresh client can join after a staff script install or reload changed the digest.
   let content = createContent()
@@ -296,7 +298,7 @@ async function start(): Promise<void> {
     appearance = defaultAppearance()
     releaseCamera = () => {}
   } else {
-    const created = await customizeScreen(scene, content, uiRoot, identity.name, !sso)
+    const created = await customizeScreen(scene, content, uiRoot, identity.name, !sso, gameBrand(requestedGame, (await worldInfo).title))
     name = created.name
     appearance = created.appearance
     releaseCamera = created.releaseCamera
