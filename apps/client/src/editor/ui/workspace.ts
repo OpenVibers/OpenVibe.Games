@@ -43,8 +43,15 @@ export const DEFAULT_LAYOUT: WorkspaceLayout = {
 const MIN_SIZE = 140
 const MAX_SIDE = 560
 
-export function loadLayout(raw: string | null): WorkspaceLayout {
-  if (!raw) return structuredClone(DEFAULT_LAYOUT)
+/** Narrower than this, a first visit opens with the side panels folded so the map has the width. */
+export const NARROW = 760
+
+export function loadLayout(raw: string | null, width = Infinity): WorkspaceLayout {
+  if (!raw) {
+    const fresh = structuredClone(DEFAULT_LAYOUT)
+    if (width < NARROW) fresh.collapsed = { outliner: true, inspector: true, dock: false }
+    return fresh
+  }
   try {
     const value: unknown = JSON.parse(raw)
     if (value === null || typeof value !== 'object') return structuredClone(DEFAULT_LAYOUT)
@@ -88,7 +95,7 @@ export class Workspace {
     private readonly els: WorkspaceElements,
     private readonly storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage,
   ) {
-    this.layout = loadLayout(safeGet(storage, KEY))
+    this.layout = loadLayout(safeGet(storage, KEY), typeof window === 'undefined' ? Infinity : window.innerWidth)
     this.apply()
   }
 
@@ -150,7 +157,9 @@ export class Workspace {
 
   private apply(): void {
     const l = this.layout
-    const w = (panel: PanelId, px: number): string => (l.collapsed[panel] ? '0px' : `${px}px`)
+    const room = this.els.root.clientWidth || 0
+    const cap = (panel: PanelId, px: number): number => (room > 0 && panel !== 'dock' ? Math.min(px, Math.floor(room * 0.3)) : px)
+    const w = (panel: PanelId, px: number): string => (l.collapsed[panel] ? '0px' : `${cap(panel, px)}px`)
     const style = this.els.root.style
     // A grid, so a collapsed column is genuinely zero-width: no negative
     // margins, no overflow, no scrollbar on the body.
