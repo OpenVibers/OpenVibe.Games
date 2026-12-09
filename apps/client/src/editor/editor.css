@@ -1051,19 +1051,35 @@ button.primary {
   }
 }
 
-/* A phone's toolbar wraps: World, Save map, Export, Import and Settings go onto a second row instead of past the right
-   edge (12-09, UI note #292). The toolbar row grows to fit. */
+/* A phone's toolbar is one row that scrolls sideways: World, Save map, Export, Import and Settings stay reachable
+   (12-09, UI note #292) without the three wrapped rows that left a 320x480 phone 16 px of map (UI note #241). */
 @media (max-width: 700px) {
   .workspace {
     grid-template-rows: auto 1fr 4px var(--dock-h) 22px;
   }
   .toolbar {
-    flex-wrap: wrap;
-    row-gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
     padding: 4px 8px;
+  }
+  .toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .toolbar > * {
+    flex: none;
   }
   .toolbar-right {
     margin-left: 0;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+  }
+}
+/* The editor is an app: on a phone or a short window the site's footer (about 165 px on a phone) goes, so the map keeps
+   the room (UI note #241: 229 px of map at 320x480 instead of 16). The navbar's menu still reaches every page. */
+@media (max-width: 700px), (max-height: 560px) {
+  #ov-footer {
+    display: none;
   }
 }
