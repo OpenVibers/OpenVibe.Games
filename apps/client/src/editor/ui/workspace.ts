@@ -43,6 +43,14 @@ export const DEFAULT_LAYOUT: WorkspaceLayout = {
 const MIN_SIZE = 140
 const MAX_SIDE = 560
 
+/**
+ * A panel's size capped to a share of the room it sits in (12-08, Codex's recheck of UI note #79: at 320x480 the canvas
+ * was 312 px wide but 2 px tall, the 200 px dock taking the height). No room measured yet: the size as it is.
+ */
+export function capSize(px: number, room: number, share = 0.3): number {
+  return room > 0 ? Math.min(px, Math.floor(room * share)) : px
+}
+
 /** Narrower than this, a first visit opens with the side panels folded so the map has the width. */
 export const NARROW = 760
 
@@ -97,6 +105,10 @@ export class Workspace {
   ) {
     this.layout = loadLayout(safeGet(storage, KEY), typeof window === 'undefined' ? Infinity : window.innerWidth)
     this.apply()
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', () => this.apply())
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => this.apply())
+    }
   }
 
   get current(): WorkspaceLayout {
@@ -157,8 +169,9 @@ export class Workspace {
 
   private apply(): void {
     const l = this.layout
-    const room = this.els.root.clientWidth || 0
-    const cap = (panel: PanelId, px: number): number => (room > 0 && panel !== 'dock' ? Math.min(px, Math.floor(room * 0.3)) : px)
+    const roomW = this.els.root.clientWidth || 0
+    const roomH = this.els.root.clientHeight || 0
+    const cap = (panel: PanelId, px: number): number => (panel === 'dock' ? capSize(px, roomH) : capSize(px, roomW))
     const w = (panel: PanelId, px: number): string => (l.collapsed[panel] ? '0px' : `${cap(panel, px)}px`)
     const style = this.els.root.style
     // A grid, so a collapsed column is genuinely zero-width: no negative
