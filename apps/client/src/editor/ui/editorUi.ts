@@ -23,7 +23,7 @@ import { Outliner } from './outliner.js'
 import { Inspector } from './inspector.js'
 import { AssetBrowser, HistoryPanel, ScenePanel, StatusBar } from './panels.js'
 import { Workspace } from './workspace.js'
-import { TOOLS, type ShellElements } from './editorShell.js'
+import { TOOLS, setSaveLabel, type ShellElements } from './editorShell.js'
 import type { SaveController } from '../net/saveController.js'
 
 export interface EditorConnectionView {
@@ -277,10 +277,7 @@ export function createEditorUi(opts: EditorUiOptions): EditorUi {
       message,
     })
     const saveBtn = document.getElementById('save')
-    if (saveBtn)
-      saveBtn.textContent = saveController.isDirty()
-        ? '💾 Save map ● (unsaved changes)'
-        : '💾 Save map (applies live)'
+    if (saveBtn) setSaveLabel(saveBtn, saveController.isDirty())
     const space = document.getElementById('xf-space')
     if (space) space.textContent = p.space === 'world' ? 'World' : 'Local'
     for (const mode of ['move', 'rotate', 'scale'] as const)

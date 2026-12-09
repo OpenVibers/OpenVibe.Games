@@ -1075,6 +1075,26 @@ button.primary {
     margin-left: 0;
     flex-wrap: nowrap;
   }
+  /* Save, Export, Import and Settings stay in sight at the toolbar's right end while the tools scroll under them
+     (UI note #292, Codex 12-09: at 390 they began at x453, past the edge); on a phone their words fold to Save and the
+     glyphs. */
+  .toolbar-right {
+    position: sticky;
+    right: -8px;
+    z-index: 1;
+    margin-left: auto;
+    padding: 0 8px 0 10px;
+    background: var(--panel-bg);
+    box-shadow: -12px 0 12px -8px rgba(0, 0, 0, 0.55);
+  }
+  .toolbar-right .tb-word {
+    display: none;
+  }
+}
+@media (min-width: 701px) {
+  .toolbar-right .tb-short {
+    display: none;
+  }
 }
 /* The editor is an app: on a phone or a short window the site's footer (about 165 px on a phone) goes, so the map keeps
    the room (UI note #241: 229 px of map at 320x480 instead of 16). The navbar's menu still reaches every page. */
