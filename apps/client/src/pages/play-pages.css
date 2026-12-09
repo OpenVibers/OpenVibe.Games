@@ -294,6 +294,14 @@ p {
   background: rgba(59, 130, 246, 0.18);
   color: var(--text);
 }
+/* On a phone the tabs wrap: every game, board and period in sight, never a row that looks whole but hides the rest
+   off the edge (UI note #80, Codex 12-09: at 390 the game track was 583 px in 360, Vibe Heroes cut, Surf out of view). */
+@media (max-width: 640px) {
+  .tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
 .table-wrap {
   width: 100%;
   overflow-x: auto;

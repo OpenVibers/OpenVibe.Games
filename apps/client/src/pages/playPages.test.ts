@@ -34,4 +34,10 @@ describe('the Play pages on OpenVibe.Games', () => {
     if (script) expect(doc).toContain(`<script type="module" src="${script}"></script>`)
     expect(doc).not.toContain('leaderboard.html')
   })
+
+  // UI note #80 (Codex 12-09): at 390 the leaderboard's game tabs were a 583 px track in 360, the rest hidden off the edge.
+  it('on a phone the leaderboard tabs wrap, every one in sight', () => {
+    const css = readFileSync(fileURLToPath(new URL('./play-pages.css', import.meta.url)), 'utf8')
+    expect(css).toMatch(/@media \(max-width: 640px\) \{\s*\.tabs \{\s*flex-wrap: wrap;\s*overflow-x: visible;/)
+  })
 })
