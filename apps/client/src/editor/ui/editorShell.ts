@@ -142,12 +142,15 @@ export function buildShell(
   const right = el('div', 'toolbar-right')
   const save = el('button', 'primary', 'save')
   save.type = 'button'
-  save.textContent = '💾 Save map (applies live)'
+  setSaveLabel(save, false)
   const exportBtn = el('button', 'mini', 'map-export')
   exportBtn.type = 'button'
-  exportBtn.textContent = '⬇ Export'
+  exportBtn.append(glyphWord('⬇', 'Export'))
+  exportBtn.setAttribute('aria-label', 'Export map')
+  exportBtn.title = 'Export map'
   const importLabel = el('label', 'mini')
-  importLabel.textContent = '⬆ Import'
+  importLabel.append(glyphWord('⬆', 'Import'))
+  importLabel.title = 'Import map'
   const importInput = el('input', undefined, 'map-import')
   importInput.type = 'file'
   importInput.accept = 'application/json,.json'
@@ -368,3 +371,34 @@ function checkbox(id: string): HTMLInputElement {
 
 /** Every keyboard action, for the settings panel's completeness check. */
 export const ALL_ACTIONS = ACTIONS
+
+/** A glyph and a word; on a phone the word folds away (editor.css .tb-word) and the glyph stays (UI note #292). */
+function glyphWord(glyph: string, word: string): DocumentFragment {
+  const f = document.createDocumentFragment()
+  const g = document.createElement('span')
+  g.className = 'tb-glyph'
+  g.setAttribute('aria-hidden', 'true')
+  g.textContent = glyph
+  const w = document.createElement('span')
+  w.className = 'tb-word'
+  w.textContent = ` ${word}`
+  f.append(g, w)
+  return f
+}
+
+/** Save map's label: in full on a wide screen, "Save" on a phone (UI note #292); the dot says there are unsaved changes. */
+export function setSaveLabel(btn: HTMLElement, dirty: boolean): void {
+  btn.replaceChildren()
+  const g = document.createElement('span')
+  g.className = 'tb-glyph'
+  g.setAttribute('aria-hidden', 'true')
+  g.textContent = '💾'
+  const short = document.createElement('span')
+  short.className = 'tb-short'
+  short.textContent = dirty ? ' Save ●' : ' Save'
+  const long = document.createElement('span')
+  long.className = 'tb-word'
+  long.textContent = dirty ? ' Save map ● (unsaved changes)' : ' Save map (applies live)'
+  btn.append(g, short, long)
+  btn.setAttribute('aria-label', dirty ? 'Save map, unsaved changes' : 'Save map')
+}

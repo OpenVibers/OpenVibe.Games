@@ -47,4 +47,17 @@ describe('the map keeps its room on a short phone', () => {
     expect(phone).toMatch(/\.toolbar \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;[^}]*overflow-y: hidden;/)
     expect(css).toMatch(/@media \(max-width: 700px\), \(max-height: 560px\) \{\s*#ov-footer \{\s*display: none;/)
   })
+
+  // UI note #292, Codex 12-09: at 390 Save map, Export, Import and Settings began at x453, past the edge of the
+  // scrolling row. They stay pinned at its right end on a phone, their words folded to Save and the glyphs.
+  it('Save, Export, Import and Settings stay in sight at the right end of the phone toolbar', async () => {
+    const { readFileSync } = await import('node:fs')
+    const css = readFileSync(new URL('../editor.css', import.meta.url), 'utf8')
+    const phone = css.slice(css.indexOf('@media (max-width: 700px) {'))
+    expect(phone).toMatch(/\.toolbar-right \{[^}]*position: sticky;[^}]*right: -8px;[^}]*background: var\(--panel-bg\);/)
+    expect(phone).toMatch(/\.toolbar-right \.tb-word \{\s*display: none;/)
+    expect(css).toMatch(/@media \(min-width: 701px\) \{\s*\.toolbar-right \.tb-short \{\s*display: none;/)
+    const shell = readFileSync(new URL('./editorShell.ts', import.meta.url), 'utf8')
+    expect(shell).toMatch(/export function setSaveLabel\(btn: HTMLElement, dirty: boolean\)/)
+  })
 })
