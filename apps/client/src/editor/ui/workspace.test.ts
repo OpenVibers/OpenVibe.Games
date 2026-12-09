@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_LAYOUT, NARROW, loadLayout } from './workspace.js'
+import { DEFAULT_LAYOUT, NARROW, capSize, loadLayout } from './workspace.js'
 
 // Codex's UI note #79 (12-08): at 320 px the map editor's canvas column was zero wide, the outliner and inspector
 // taking 560 px between them. A first visit on a phone opens with the side panels folded; a saved layout is kept.
@@ -20,5 +20,19 @@ describe('the workspace layout on a phone', () => {
   it('NARROW is a phone or small tablet, under the 1100 px desktop cut', () => {
     expect(NARROW).toBeGreaterThanOrEqual(700)
     expect(NARROW).toBeLessThan(1100)
+  })
+})
+
+describe('a panel never takes the canvas\'s room', () => {
+  it('the dock is capped at 30 % of the height (320x480: 2 px of canvas before)', () => {
+    expect(capSize(200, 300)).toBe(90)
+    expect(capSize(200, 900)).toBe(200)
+  })
+  it('a side panel at 30 % of the width', () => {
+    expect(capSize(260, 320)).toBe(96)
+    expect(capSize(260, 1440)).toBe(260)
+  })
+  it('nothing measured yet: the size as it is (applied again after layout and on resize)', () => {
+    expect(capSize(260, 0)).toBe(260)
   })
 })
