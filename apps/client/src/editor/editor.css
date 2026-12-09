@@ -1050,3 +1050,20 @@ button.primary {
     --inspector-w: 230px;
   }
 }
+
+/* A phone's toolbar wraps: World, Save map, Export, Import and Settings go onto a second row instead of past the right
+   edge (12-09, UI note #292). The toolbar row grows to fit. */
+@media (max-width: 700px) {
+  .workspace {
+    grid-template-rows: auto 1fr 4px var(--dock-h) 22px;
+  }
+  .toolbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 4px 8px;
+  }
+  .toolbar-right {
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+}
