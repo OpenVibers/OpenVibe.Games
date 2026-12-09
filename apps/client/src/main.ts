@@ -146,6 +146,8 @@ async function start(): Promise<void> {
         ? requestedGame
         : undefined
   const placeQuery = worldId ? `?world=${worldId}` : selectedPlace ? `?game=${selectedPlace}` : ''
+  // The tab names the game being played (12-09, UI note #299: Salvage Rush's tab said Scraplandia, play.html's title).
+  if (requestedGame === 'salvage-rush') document.title = 'Salvage Rush — OpenVibe.Games'
   // A draft world's map answers only its owner, so the map read carries the Network token when there is one.
   const mapRequest = (): Promise<Response> => {
     if (!worldId) return fetch(`/map.json${placeQuery}`)
@@ -167,6 +169,10 @@ async function start(): Promise<void> {
         .catch(() => ({}))
     : Promise.resolve({})
   const worldView: Promise<'3d' | 'top'> = worldInfo.then((w) => (w.view === 'top' ? 'top' : '3d'))
+  void worldInfo.then((w) => {
+    const t = typeof w.title === 'string' ? w.title.trim().slice(0, 60) : ''
+    if (worldId && t) document.title = `${t} — OpenVibe.Games`
+  })
   // Fetch the active definition set before constructing game systems or sending hello.
   // A fresh client can join after a staff script install or reload changed the digest.
   let content = createContent()
@@ -285,7 +291,7 @@ async function start(): Promise<void> {
   const firstOwn = [...characters].sort((a, b) => a.slot - b.slot)[0] ?? null
   const choice = surfInfo
     ? { slot: firstOwn ? firstOwn.slot : 0, existing: firstOwn }
-    : await characterSelect(uiRoot, characters, Boolean(sso))
+    : await characterSelect(uiRoot, characters, Boolean(sso), gameBrand(requestedGame, (await worldInfo).title))
   let name: string
   let appearance: Appearance
   let releaseCamera: () => void
