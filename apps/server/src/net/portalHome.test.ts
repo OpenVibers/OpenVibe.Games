@@ -8,7 +8,9 @@ import { portalPage } from './httpServer.js'
 import {
   HOME_FAQ,
   createPortalHome,
+  readLiveGames,
   readPlayTitles,
+  liveGamesSection,
   renderHome,
   steamSection,
   renderStats,
@@ -225,5 +227,72 @@ describe('your stuff across OpenVibe', () => {
   })
   it('is left out until the pinned openvibe-shared serves the panel', () => {
     expect(yourStuffSection(false)).toBe('')
+  })
+})
+
+
+describe('live games on streams (12-10)', () => {
+  const ROB = 'rob_01M5NYG5670REG3NK1WYSC3DQ7'
+  const ROB2 = 'rob_01M5NYG5670REG3NK1WYSC3DQ8'
+  const ROB3 = 'rob_01M5NYG5670REG3NK1WYSC3DQ9'
+  const json = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
+    const url = String(input)
+    if (url === 'https://live.test/api/streams')
+      return json({
+        streams: [
+          { username: 'maticus', display_name: 'Maticus', title: 'Shrimp tank <3', viewer_count: 7, thumbnail_url: '/api/thumbnails/s1.jpg', managed_stream_slug: 'tank', stage_live: `https://bot.test/stage/tape/${ROB}?live=1` },
+          { username: 'alex', viewer_count: 3, stage_live: `https://bot.test/stage/tape/${ROB2}?live=1` },
+          { username: 'nobot', viewer_count: 50 },
+          { username: 'elsewhere', viewer_count: 9, stage_live: `https://evil.test/stage/tape/${ROB3}?live=1` },
+        ],
+      })
+    if (url === `https://bot.test/stage/tape/${ROB}/live.json`)
+      return json({
+        now: 1,
+        piece: {
+          head: { game: { name: 'Shrimp Quest' } },
+          frames: [
+            { t: 0, v: { sprites: [{ player: 'usr_a' }, { player: 'usr_b' }, { id: 'food' }] } },
+            { t: 1 },
+          ],
+        },
+      })
+    if (url === `https://bot.test/stage/tape/${ROB2}/live.json`)
+      return json({ now: 1, still: true, piece: { head: { game: { name: 'Star Catch' } }, frames: [{ t: 0, v: { sprites: [] } }] } })
+    throw new Error(`unexpected fetch ${url}`)
+  }) as typeof fetch
+
+  it('keeps the streams with a game running now: its name, who plays, the channel and its slot', async () => {
+    const games = await readLiveGames('https://live.test', 'https://bot.test', fakeFetch)
+    expect(games).toEqual([
+      {
+        game: 'Shrimp Quest',
+        players: 2,
+        username: 'maticus',
+        displayName: 'Maticus',
+        title: 'Shrimp tank <3',
+        viewers: 7,
+        watchUrl: 'https://live.test/@maticus/tank',
+        thumbnail: 'https://live.test/api/thumbnails/s1.jpg',
+      },
+    ])
+  })
+
+  it('a section with the cards, escaped; none at all when nothing is live', () => {
+    expect(liveGamesSection(empty())).toBe('')
+    const html = liveGamesSection({
+      ...empty(),
+      liveGames: [
+        { game: 'Shrimp <Quest>', players: 2, username: 'maticus', displayName: 'Maticus', title: 'Tank <3', viewers: 7, watchUrl: 'https://live.test/@maticus/tank', thumbnail: null },
+      ],
+    })
+    expect(html).toContain('<h2 id="home-live-games">Live games on streams</h2>')
+    expect(html).toContain('<a href="https://live.test/@maticus/tank">Shrimp &lt;Quest&gt;</a>')
+    expect(html).toContain('with Maticus · 2 players · 7 watching')
+    expect(html).not.toContain('<Quest>')
+    const home = renderHome({ ...empty(), liveGames: [{ game: 'Shrimp Quest', players: 0, username: 'm', displayName: 'm', title: '', viewers: 1, watchUrl: 'https://live.test/@m', thumbnail: null }] }, NOW)
+    expect(home.sections).toContain('no players yet')
   })
 })
