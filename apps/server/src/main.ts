@@ -94,7 +94,7 @@ import { PgSurfRecords, createSurfPlay, surfBoardId } from './platform/surfRuns.
 import { handleSurfRead } from './net/surfRoutes.js'
 import { createCasualRoutes } from './casual/routes.js'
 import { casualLeaderboard, pruneCasualActions } from './casual/store.js'
-import { createPortalHome, readPlayTitles } from './net/portalHome.js'
+import { createPortalHome, readLiveGames, readPlayTitles } from './net/portalHome.js'
 import { CASUAL_GAMES, validatePack } from '@openvibe/casual'
 import { CreatorWorldHost } from './worlds/worldHost.js'
 import { createWorldHubStarter, worldScriptsFactory } from './worlds/startWorldHub.js'
@@ -1116,6 +1116,12 @@ async function main(): Promise<void> {
       heroes: () => casualLeaderboard(db, 'vibe-heroes', 5),
       worlds: () => creatorWorlds.listPublished(60, 0),
       steam: () => steamCatalog.lists(),
+      // Stage games live on streams (12-10): Live's public streams and Bot's public live tapes.
+      liveGames: () =>
+        readLiveGames(
+          process.env.GAMES_LIVE_URL ?? 'https://openvibe.live',
+          process.env.GAMES_BOT_URL ?? 'https://openvibe.bot',
+        ),
     },
     {
       site: gamesSiteUrl,

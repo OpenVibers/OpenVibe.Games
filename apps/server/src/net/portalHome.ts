@@ -52,6 +52,18 @@ export interface SteamLists {
   observed_at: number | null
 }
 
+/** A Stage game running over a live stream now (OpenVibe.Live's channel, the robot's stage on OpenVibe.Bot). */
+export interface LiveGame {
+  game: string
+  players: number
+  username: string
+  displayName: string
+  title: string
+  viewers: number
+  watchUrl: string
+  thumbnail: string | null
+}
+
 export interface HomeData {
   /** Players connected now, per built-in place, plus everyone inside running creator worlds. */
   online: { scraplandia: number; salvageRush: number; worlds: number }
@@ -65,6 +77,8 @@ export interface HomeData {
   heroes: { rank: number; name: string; stage: number; power: number }[]
   worlds: CreatorWorld[]
   steam: SteamLists | null
+  /** Stage games live on streams now (12-10); left out when no source gives them. */
+  liveGames?: LiveGame[]
 }
 
 export interface HomeSources {
@@ -75,6 +89,8 @@ export interface HomeSources {
   heroes(): Promise<HomeData['heroes']>
   worlds(): Promise<CreatorWorld[]>
   steam(): Promise<SteamLists>
+  /** Stage games running over live streams now (readLiveGames). */
+  liveGames?(): Promise<LiveGame[]>
 }
 
 export interface HomeParts {
@@ -339,6 +355,34 @@ function worldsSection(d: HomeData, now: number): string {
 </section>`
 }
 
+function liveGameCard(g: LiveGame): string {
+  const meta = [
+    `with ${g.displayName}`,
+    g.players > 0 ? plural(g.players, 'player', 'players') : 'no players yet',
+    `${g.viewers} watching`,
+  ]
+  return `<li class="world-card live-game">
+  ${g.thumbnail ? `<img class="live-game-shot" src="${esc(g.thumbnail)}" alt="" loading="lazy" width="320" height="180">` : ''}
+  <h3><a href="${esc(g.watchUrl)}">${esc(g.game)}</a> <span class="badge live">● Live</span></h3>
+  ${g.title ? `<p>${esc(g.title)}</p>` : ''}
+  <span class="world-meta">${esc(meta.join(' · '))}</span>
+</li>`
+}
+
+/**
+ * Live games on streams (12-10, the owner: "interconnected with openvibe.games as live games"): a game a streamer
+ * runs on their stage over the stream, played by everyone watching. Each card opens the stream, where Play joins.
+ */
+export function liveGamesSection(d: HomeData): string {
+  const games = d.liveGames ?? []
+  if (!games.length) return ''
+  return `<section class="home-sec" aria-labelledby="home-live-games">
+  <h2 id="home-live-games">Live games on streams</h2>
+  <p class="home-lede">Games running over a live stream right now. Open the stream and press Play: everyone watching plays in one world.</p>
+  <ul class="world-grid">${games.map(liveGameCard).join('')}</ul>
+</section>`
+}
+
 function steamRow(g: SteamGame): string {
   const price =
     g.discount_percent > 0 && g.original_price != null
@@ -506,6 +550,7 @@ export function renderHome(
     stats: renderStats(d),
     sections: [
       yourStuffSection(),
+      liveGamesSection(d),
       boardsSection(d),
       achievementsSection(d),
       worldsSection(d, now),
@@ -543,7 +588,7 @@ export async function gatherHome(src: HomeSources, log?: Pick<Logger, 'warn'>): 
   } catch {
     /* counts are optional */
   }
-  const [titles, haulWeek, haulAll, rushWeek, rushAll, heroes, worlds, steam] = await Promise.all([
+  const [titles, haulWeek, haulAll, rushWeek, rushAll, heroes, worlds, steam, liveGames] = await Promise.all([
     soft('titles', src.titles(), [] as PlayTitleSummary[]),
     soft('haul-week', src.board('scraplandia', 'week'), [] as BoardRow[]),
     soft('haul-all', src.board('scraplandia', 'all'), [] as BoardRow[]),
@@ -552,8 +597,95 @@ export async function gatherHome(src: HomeSources, log?: Pick<Logger, 'warn'>): 
     soft('heroes', src.heroes(), [] as HomeData['heroes']),
     soft('worlds', src.worlds(), [] as CreatorWorld[]),
     soft('steam', src.steam(), null as SteamLists | null),
+    src.liveGames ? soft('live-games', src.liveGames(), [] as LiveGame[]) : Promise.resolve([] as LiveGame[]),
   ])
-  return { online, titles, boards: { haulWeek, haulAll, rushWeek, rushAll }, heroes, worlds, steam }
+  return { online, titles, boards: { haulWeek, haulAll, rushWeek, rushAll }, heroes, worlds, steam, liveGames }
+}
+
+const STREAM_SLOT = /^[a-z0-9-]{1,40}$/
+const USERNAME = /^[A-Za-z0-9_.-]{1,40}$/
+
+interface LiveStreamRow {
+  username?: unknown
+  display_name?: unknown
+  title?: unknown
+  viewer_count?: unknown
+  thumbnail_url?: unknown
+  managed_stream_slug?: unknown
+  stage_live?: unknown
+}
+
+interface StageTape {
+  still?: boolean
+  piece?: {
+    head?: { game?: { name?: unknown } }
+    frames?: { v?: { sprites?: { player?: unknown }[] } }[]
+  } | null
+}
+
+/**
+ * The Stage games live on streams now: Live's public stream list (a channel bound to a robot carries stage_live, its
+ * stage's live tape on Bot), then each robot's live tape (public only for a stage on its stream) for the game's name and
+ * who is playing. A tape still from a game that ended is not live. The six busiest, players and viewers together.
+ */
+export async function readLiveGames(
+  liveUrl: string,
+  botUrl: string,
+  doFetch: typeof fetch = fetch,
+): Promise<LiveGame[]> {
+  const res = await doFetch(`${liveUrl}/api/streams`, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(4_000),
+  })
+  if (!res.ok) throw new Error(`live ${res.status}`)
+  const body = (await res.json()) as { streams?: LiveStreamRow[] }
+  const bot = botUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const tapeOf = new RegExp(`^${bot}/stage/tape/(rob_[0-9A-Z]{26})\\?live=1$`)
+  const bound = (body.streams ?? [])
+    .map((s) => ({ s, m: typeof s.stage_live === 'string' ? tapeOf.exec(s.stage_live) : null }))
+    .filter((x): x is { s: LiveStreamRow; m: RegExpExecArray } => x.m !== null)
+    .slice(0, 12)
+  const games = await Promise.all(
+    bound.map(async ({ s, m }): Promise<LiveGame | null> => {
+      try {
+        const username = String(s.username ?? '')
+        if (!USERNAME.test(username)) return null
+        const r = await doFetch(`${botUrl}/stage/tape/${m[1]}/live.json`, {
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(3_000),
+        })
+        if (!r.ok) return null
+        const tape = (await r.json()) as StageTape
+        const name = tape.piece?.head?.game?.name
+        if (tape.still || typeof name !== 'string' || !name.trim()) return null
+        const last = [...(tape.piece?.frames ?? [])].reverse().find((f) => f.v)
+        const players = new Set(
+          (last?.v?.sprites ?? []).map((x) => x.player).filter((p): p is string => typeof p === 'string' && p !== ''),
+        ).size
+        const slot =
+          typeof s.managed_stream_slug === 'string' && STREAM_SLOT.test(s.managed_stream_slug) && s.managed_stream_slug !== 'main'
+            ? `/${s.managed_stream_slug}`
+            : ''
+        const thumb = typeof s.thumbnail_url === 'string' ? s.thumbnail_url : ''
+        return {
+          game: name.trim().slice(0, 60),
+          players,
+          username,
+          displayName: String(s.display_name || username).slice(0, 60),
+          title: String(s.title ?? '').slice(0, 120),
+          viewers: Math.max(0, Number(s.viewer_count) || 0),
+          watchUrl: `${liveUrl}/@${encodeURIComponent(username)}${slot}`,
+          thumbnail: thumb.startsWith('/') ? `${liveUrl}${thumb}` : thumb.startsWith('https://') ? thumb : null,
+        }
+      } catch {
+        return null
+      }
+    }),
+  )
+  return games
+    .filter((g): g is LiveGame => g !== null)
+    .sort((a, b) => b.players + b.viewers - (a.players + a.viewers))
+    .slice(0, 6)
 }
 
 /** Play's public titles read, trimmed to what the home shows. */
