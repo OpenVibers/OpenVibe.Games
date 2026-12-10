@@ -289,10 +289,10 @@ describe('unknown paths answer 404', () => {
       expect(r.headers['cache-control']).toBe('no-store')
       expect(r.body).toContain('<title>Page not found · OpenVibe.Games</title>')
       expect(r.body).not.toContain('portal page')
-      expect(r.body).toContain('<a href="/">OpenVibe.Games home</a>')
-      expect(r.body).toContain('<a href="/play">Play Scraplandia</a>')
-      expect(r.body).toContain('<a href="/editor">Map editor</a>')
-      expect(r.body).not.toMatch(/<script\b/)
+      expect(r.body).toContain('href="/"><span>OpenVibe.Games home</span></a>')
+      expect(r.body).toContain('href="/play"><span>Play Scraplandia</span></a>')
+      expect(r.body).toContain('href="/editor"><span>Map editor</span></a>')
+      expect(r.body).toContain('<script src="/frame.js" defer></script>')
       // Names the client's icon, so the browser does not ask /favicon.ico (a second 404).
       expect(r.body).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">')
     },
@@ -371,8 +371,8 @@ describe('play.openvibe.games', () => {
     const r = await send('/nope', { host: PLAY })
     expect(r.status).toBe(404)
     expect(r.body).not.toContain('game page')
-    expect(r.body).toContain('<a href="/">Play Scraplandia</a>')
-    expect(r.body).toContain('<a href="https://openvibe.games/">OpenVibe.Games home</a>')
+    expect(r.body).toContain('href="/"><span>Play Scraplandia</span></a>')
+    expect(r.body).toContain('href="https://openvibe.games/"><span>OpenVibe.Games home</span></a>')
     expect((await send('/assets/nope.js', { host: PLAY })).status).toBe(404)
   })
 })
@@ -392,9 +392,23 @@ describe('404 page', () => {
       '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;',
     )
     const page = notFoundPage(`/${'a'.repeat(500)}`, [{ href: '/?a=1&b="2"', label: '<b>' }])
-    expect(page).toContain('<a href="/?a=1&amp;b=&quot;2&quot;">&lt;b&gt;</a>')
+    expect(page).toContain('href="/?a=1&amp;b=&quot;2&quot;"><span>&lt;b&gt;</span></a>')
     expect(page).toContain(`/${'a'.repeat(199)}…</code>`)
     expect(page).not.toContain('a'.repeat(201))
+  })
+
+  it('is the network not-found card in the OpenVibe Frame: navbar, footer, kit styles, never its own colours', () => {
+    // 12-09, the error-page walk: the self-contained page had no bar, no footer and colours of its own.
+    const page = notFoundPage('/nope', [{ href: '/', label: 'OpenVibe.Games home' }])
+    expect(page).toContain('<section class="ovk-gone"')
+    expect(page).toContain('<h1 id="ovk-gone-h" class="ovk-gone-title">Page not found</h1>')
+    expect(page).toContain('There is no page at <code>/nope</code>.')
+    expect(page).toContain('class="ovk-btn ovk-btn--primary" href="/"><span>OpenVibe.Games home</span></a>')
+    expect(page).toContain('<link rel="stylesheet" href="/shared/kit.css">')
+    expect(page).toContain('<div id="navbar-mount"></div>')
+    expect(page).toContain('<footer id="ov-footer" class="ovf"></footer>')
+    expect(page).toContain('<script src="/frame.js" defer></script>')
+    expect(page).not.toMatch(/#[0-9a-f]{6}\b/i)
   })
 
   it('names the icon the client pages use, and that file ships with the client', () => {
