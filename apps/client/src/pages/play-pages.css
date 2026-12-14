@@ -133,10 +133,12 @@ p {
   font-weight: 750;
   text-decoration: none;
 }
+/* 12-13 (Codex's UI note #794, Abyss at 390 px): a theme whose accent is light drew Make a project white on near-white.
+   The theme's own strong accent and the text that reads on it, from openvibe-shared. */
 .btn.primary {
   border: 0;
-  background: linear-gradient(120deg, var(--accent), var(--accent-dark));
-  color: #fff;
+  background: var(--accent-strong, var(--accent));
+  color: var(--on-accent-strong, var(--on-accent, #fff));
 }
 .summary {
   display: grid;
