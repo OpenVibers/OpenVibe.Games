@@ -63,7 +63,8 @@
       }
       /* Light themes (theme-loader sets data-theme-mode): the cyan is text on tags and achievements, and #22d3ee on a light
          page read at 1.7:1; this deeper cyan reads at 5:1 (axe, 2026-10-22). */
-      :root[data-theme-mode="light"] { --secondary: #0e7490; }
+      /* #155e75, not #0e7490 (12-13, UI note #907: the feature tags were 3.74:1 on their cyan wash in Gruvbox Light). */
+      :root[data-theme-mode="light"] { --secondary: #155e75; }
       html,
       body {
         min-height: 100%;
@@ -157,6 +158,9 @@
       .hero-link:hover {
         border-bottom-color: var(--accent-light);
       }
+      /* The lighter accent is for dark pages (12-13, UI note #906: See every game was 3.79:1 on Gruvbox Light's cream); a light
+         theme's link reads its accent for words. */
+      :root[data-theme-mode="light"] .hero-link { color: var(--accent-text, var(--accent-strong, var(--accent-light))); }
       /* The figures under the hero (server-rendered, net/portalHome.ts): real counts only. */
       .home-stats {
         list-style: none;

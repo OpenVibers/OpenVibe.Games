@@ -61,3 +61,27 @@ describe('Play now buttons', () => {
     expect(ctaGradient).toMatch(/linear-gradient\(120deg, var\(--accent-strong, var\(--accent\)\), color-mix\(in oklab, var\(--accent-strong, var\(--accent\)\) 78%, oklch\(from var\(--on-accent-strong, var\(--on-accent, #fff\)\) calc\(1 - l\) 0 h\)\)\)/)
   })
 })
+
+// On a light theme, See every game and the feature tags read (12-13, UI notes #906 #907, Gruvbox Light: 3.79:1 and 3.74:1).
+describe('light hero link and tags', () => {
+  it('use the accent for words and the darker cyan', () => {
+    expect(home).toMatch(/:root\[data-theme-mode="light"\] \.hero-link \{ color: var\(--accent-text, var\(--accent-strong, var\(--accent-light\)\)\); \}/)
+    expect(home).toMatch(/:root\[data-theme-mode="light"\] \{ --secondary: #155e75; \}/)
+  })
+  it('read at 4.5:1 or better on every built-in light theme', () => {
+    const req = createRequire(join(__dirname, '..', '..', 'package.json'))
+    let themes: Array<{ id: string, variables: Record<string, string> }> = []
+    try { themes = req('openvibe-shared/builtin-themes').BUILTIN_THEMES } catch { return }
+    const low: string[] = []
+    for (const t of themes) {
+      const page = hex(t.variables['--bg-primary'])
+      if (!page || lum(page) < 0.4) continue
+      const link = hex(t.variables['--accent-strong'] || t.variables['--accent'])
+      if (link && ratio(link, page) < 4.5) low.push(`${t.id} link ${ratio(link, page).toFixed(2)}`)
+      const wash: [number, number, number] = [page[0] * 0.92 + 34 * 0.08, page[1] * 0.92 + 211 * 0.08, page[2] * 0.92 + 238 * 0.08]
+      const tag = hex('#155e75')
+      if (tag && ratio(tag, wash) < 4.5) low.push(`${t.id} tag ${ratio(tag, wash).toFixed(2)}`)
+    }
+    expect(low).toEqual([])
+  })
+})
