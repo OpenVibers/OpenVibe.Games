@@ -48,7 +48,7 @@ describe('primary links', () => {
 
 // The home's Play now buttons (12-13, UI note #946: white on Abyss's silver gradient, 2.4:1 to 3.9:1) wear the same pair.
 const home = readFileSync(join(__dirname, '..', '..', 'index.html'), 'utf8')
-const cta = /\n      \.play-cta \{[^}]*\}/.exec(home)?.[0] ?? ''
+const cta = /\n {6}\.play-cta \{[^}]*\}/.exec(home)?.[0] ?? ''
 const ctaGradient = /@supports \(color: oklch\(from red l c h\)\) \{\s*\.play-cta \{[^}]*\}/.exec(home)?.[0] ?? ''
 
 describe('Play now buttons', () => {
