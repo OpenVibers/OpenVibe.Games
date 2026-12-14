@@ -10,6 +10,11 @@ import { ServerMetrics } from '../observability/metrics.js'
 import { createReadiness } from '../observability/readiness.js'
 import { createHttpServer } from './httpServer.js'
 import { createWsTicketStore } from './wsTicket.js'
+
+// A way on in the network not-found card: Shared 4.434.0 puts an icon before the label inside the link.
+const reEsc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const wayOn = (start: string, label: string) =>
+  new RegExp(`${reEsc(start)}[^>]*>(?:(?!</a>)[\\s\\S])*?<span>${reEsc(label)}</span></a>`)
 import { createGamesActorLimits } from './actorLimits.js'
 import { escapeHtml, notFoundPage } from './notFound.js'
 
@@ -289,9 +294,9 @@ describe('unknown paths answer 404', () => {
       expect(r.headers['cache-control']).toBe('no-store')
       expect(r.body).toContain('<title>Page not found · OpenVibe.Games</title>')
       expect(r.body).not.toContain('portal page')
-      expect(r.body).toContain('href="/"><span>OpenVibe.Games home</span></a>')
-      expect(r.body).toContain('href="/play"><span>Play Scraplandia</span></a>')
-      expect(r.body).toContain('href="/editor"><span>Map editor</span></a>')
+      expect(r.body).toMatch(wayOn('href="/"', 'OpenVibe.Games home'))
+      expect(r.body).toMatch(wayOn('href="/play"', 'Play Scraplandia'))
+      expect(r.body).toMatch(wayOn('href="/editor"', 'Map editor'))
       expect(r.body).toContain('<script src="/frame.js" defer></script>')
       // Names the client's icon, so the browser does not ask /favicon.ico (a second 404).
       expect(r.body).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">')
@@ -371,8 +376,8 @@ describe('play.openvibe.games', () => {
     const r = await send('/nope', { host: PLAY })
     expect(r.status).toBe(404)
     expect(r.body).not.toContain('game page')
-    expect(r.body).toContain('href="/"><span>Play Scraplandia</span></a>')
-    expect(r.body).toContain('href="https://openvibe.games/"><span>OpenVibe.Games home</span></a>')
+    expect(r.body).toMatch(wayOn('href="/"', 'Play Scraplandia'))
+    expect(r.body).toMatch(wayOn('href="https://openvibe.games/"', 'OpenVibe.Games home'))
     expect((await send('/assets/nope.js', { host: PLAY })).status).toBe(404)
   })
 })
@@ -392,7 +397,7 @@ describe('404 page', () => {
       '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;',
     )
     const page = notFoundPage(`/${'a'.repeat(500)}`, [{ href: '/?a=1&b="2"', label: '<b>' }])
-    expect(page).toContain('href="/?a=1&amp;b=&quot;2&quot;"><span>&lt;b&gt;</span></a>')
+    expect(page).toMatch(wayOn('href="/?a=1&amp;b=&quot;2&quot;"', '&lt;b&gt;'))
     expect(page).toContain(`/${'a'.repeat(199)}…</code>`)
     expect(page).not.toContain('a'.repeat(201))
   })
@@ -403,7 +408,7 @@ describe('404 page', () => {
     expect(page).toContain('<section class="ovk-gone"')
     expect(page).toContain('<h1 id="ovk-gone-h" class="ovk-gone-title">Page not found</h1>')
     expect(page).toContain('There is no page at <code>/nope</code>.')
-    expect(page).toContain('class="ovk-btn ovk-btn--primary" href="/"><span>OpenVibe.Games home</span></a>')
+    expect(page).toMatch(wayOn('class="ovk-btn ovk-btn--primary" href="/"', 'OpenVibe.Games home'))
     expect(page).toContain('<link rel="stylesheet" href="/shared/kit.css">')
     expect(page).toContain('<div id="navbar-mount"></div>')
     expect(page).toContain('<footer id="ov-footer" class="ovf"></footer>')
