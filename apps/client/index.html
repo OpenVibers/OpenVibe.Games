@@ -343,13 +343,21 @@
         font-weight: 800;
         letter-spacing: 0.04em;
         text-decoration: none;
-        color: #fff;
-        background: linear-gradient(120deg, var(--accent), var(--accent-dark));
+        color: var(--on-accent-strong, var(--on-accent, #fff));
+        background: var(--accent-strong, var(--accent));
         box-shadow: 0 8px 30px rgba(var(--accent-rgb, 59, 130, 246), 0.4);
         transition:
           transform 0.15s ease,
           box-shadow 0.15s ease;
         position: relative;
+      }
+      /* 2026-12-13, UI note #946: white on Abyss's silver gradient read 2.4:1 to 3.9:1. The button wears the theme's strong
+         accent and the ink made for it (openvibe-shared, 4.5:1 or better in every theme); its gradient's far end moves
+         away from that ink (towards black under white words, towards white under dark ones), so it only gains. */
+      @supports (color: oklch(from red l c h)) {
+        .play-cta {
+          background: linear-gradient(120deg, var(--accent-strong, var(--accent)), color-mix(in oklab, var(--accent-strong, var(--accent)) 78%, oklch(from var(--on-accent-strong, var(--on-accent, #fff)) calc(1 - l) 0 h)));
+        }
       }
       /* 2026-11-28: the glow breathes on a layer of its own (only its opacity changes, which the compositor draws). The
          button's own box-shadow changed every frame, and six buttons repainted the whole page while it sat still. */

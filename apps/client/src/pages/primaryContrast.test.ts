@@ -45,3 +45,19 @@ describe('primary links', () => {
     expect(low).toEqual([])
   })
 })
+
+// The home's Play now buttons (12-13, UI note #946: white on Abyss's silver gradient, 2.4:1 to 3.9:1) wear the same pair.
+const home = readFileSync(join(__dirname, '..', '..', 'index.html'), 'utf8')
+const cta = /\n      \.play-cta \{[^}]*\}/.exec(home)?.[0] ?? ''
+const ctaGradient = /@supports \(color: oklch\(from red l c h\)\) \{\s*\.play-cta \{[^}]*\}/.exec(home)?.[0] ?? ''
+
+describe('Play now buttons', () => {
+  it('wear the strong accent and its ink, never a fixed white', () => {
+    expect(cta).toMatch(/color: var\(--on-accent-strong, var\(--on-accent, #fff\)\);/)
+    expect(cta).toMatch(/background: var\(--accent-strong, var\(--accent\)\);/)
+    expect(cta).not.toMatch(/color: #fff;/)
+  })
+  it('keep a gradient whose far end moves away from the ink', () => {
+    expect(ctaGradient).toMatch(/linear-gradient\(120deg, var\(--accent-strong, var\(--accent\)\), color-mix\(in oklab, var\(--accent-strong, var\(--accent\)\) 78%, oklch\(from var\(--on-accent-strong, var\(--on-accent, #fff\)\) calc\(1 - l\) 0 h\)\)\)/)
+  })
+})
