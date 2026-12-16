@@ -223,7 +223,7 @@ export function renderStats(d: HomeData): string {
   if (deals > 0)
     items.push({ value: deals, label: deals === 1 ? 'Steam deal today' : 'Steam deals today' })
   if (!items.length) return ''
-  return `<ul class="home-stats" aria-label="OpenVibe.Games in numbers" tabindex="0">${items
+  return `<ul class="home-stats" aria-label="OpenVibe.Games in numbers">${items
     .slice(0, 5)
     .map((s) => `<li><b>${n(s.value)}</b><span>${esc(s.label)}</span></li>`)
     .join('')}</ul>`
@@ -302,7 +302,7 @@ function achievementsSection(d: HomeData): string {
     html: `<section class="home-sec" aria-labelledby="home-achievements">
   <h2>Achievements to earn</h2>
   <p class="home-lede">Every achievement is kept on OpenVibe.Play with the number of players who earned it. Some give an item for your OpenVibe inventory.</p>
-  <ul class="ach-grid">${all
+  <ul class="ach-grid" data-ovk-scroll data-ovk-scroll-bar="off">${all
     .slice(0, 8)
     .map(
       (a) => `<li class="ach${a.unlockedBy > 0 ? ' earned' : ''}">
