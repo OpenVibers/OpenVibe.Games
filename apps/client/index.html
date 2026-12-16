@@ -18,6 +18,7 @@
     <script src="/shared/theme-loader.js" defer></script>
     <script src="/shared/navbar.js" defer></script>
     <script src="/shared/footer.js" defer></script>
+    <script src="/shared/kit-web.js" defer></script>
     <link rel="canonical" href="https://openvibe.games/" />
     <meta name="robots" content="index, follow" />
     <meta property="og:type" content="website" />
@@ -885,10 +886,16 @@
       /* Phones (2026-10-29): a taste and a door, not every card stacked. The numbers, the games and the achievements are
          rows you swipe, the featured game first; a card says four lines; the steps are a compact list. */
       @media (max-width: 599px) {
-        .home-stats { display: flex; overflow-x: auto; scrollbar-width: none; margin: 22px -16px 0; padding: 0 16px; gap: 8px; }
-        .home-stats::-webkit-scrollbar { display: none; }
-        .home-stats li { flex: 0 0 auto; min-width: 118px; padding: 10px 12px; }
+        /* 12-16 (UI note #1199, Bright at 390 px): the figures were a row you swipe that cut the second off at the edge with
+           nothing saying so. Two columns that wrap, the first four (an odd last one takes the row). */
+        .home-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 22px 0 0; gap: 8px; }
+        .home-stats li { min-width: 0; padding: 10px 12px; }
+        .home-stats li:nth-child(n + 5) { display: none; }
+        .home-stats li:last-child:nth-child(odd) { grid-column: 1 / -1; }
         .home-stats b { font-size: 22px; }
+        /* The games and the achievements stay rows you swipe; kit-web.js marks where more is hidden (kit.css fades that
+           edge) and nudges each once. The plain links shown until the OpenVibe bar arrives wrap. */
+        .ov-nav-fallback { flex-wrap: wrap; height: auto; min-height: 52px; padding: 8px 16px; overflow-x: visible; white-space: normal; }
         .games { display: grid; grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 86%; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: 16px; scrollbar-width: none; margin: 18px 0 36px; padding: 0 16px 8px; gap: 12px; }
         .games::-webkit-scrollbar { display: none; }
         .games > .game-card, .games > .game-card.featured, .games > .game-card.wide { grid-column: auto; grid-template-columns: 1fr; scroll-snap-align: start; }
@@ -946,7 +953,7 @@
     <section class="home-sec" aria-labelledby="play-now">
       <h2 id="play-now">Play now</h2>
     </section>
-    <section class="games" aria-label="Games">
+    <section class="games" aria-label="Games" data-ovk-scroll data-ovk-scroll-bar="off">
       <!-- ── Featured: Scraplandia ── -->
       <div class="game-card featured">
         <div
