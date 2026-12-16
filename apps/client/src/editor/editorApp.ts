@@ -1082,7 +1082,7 @@ export async function bootEditor(): Promise<void> {
   if (!ssoToken()) {
     ui.setMessage('Sign in with OpenVibe (top right) before editing')
   } else if (endpoints.worldId) {
-    ui.setMessage('Your world: saving makes it live. Publish it from /worlds.')
+    ui.setMessage('Your world: saving updates it at once. Only you and the people you share it with can join until you publish it from /worlds.')
   }
   connection.connect()
   // Offer any unsaved work from a previous session. Never automatic: a

@@ -27,3 +27,16 @@ describe('the creator worlds list on a light theme', () => {
     expect(root).toMatch(/color-scheme: var\(--color-scheme, dark\);/)
   })
 })
+
+/**
+ * When a world becomes public is said once and the same way (UI note #1306: step 2 said "Saving puts it live", step 3
+ * "Publish it … anyone can join"): saving updates it, only its owner and the people they share it with join a draft,
+ * publishing opens it to everyone (worldHost.ts mayJoin).
+ */
+describe('the creator worlds steps', () => {
+  it('say that saving updates a draft and publishing makes it public', () => {
+    expect(page).toContain('Saving updates it at once; until you publish it, only you, your team and the people you share it with can join.')
+    expect(page).toContain('<li><b>Publish it</b>Then anyone can join from the browser')
+    expect(page).not.toContain('Saving puts it live')
+  })
+})
