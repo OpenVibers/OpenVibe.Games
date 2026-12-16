@@ -23,6 +23,13 @@ describe('Steam lists from OpenVibe.Sources', () => {
     expect(toGame(item(3, 'Elsewhere', { header_image: 'https://evil.example/x.jpg' }), NOW)?.header_image).toBeNull()
   })
 
+  it("Valve's devices are hardware, not games with an OS (UI note #1396: Steam Machine showed Windows and macOS)", () => {
+    for (const name of ['Steam Deck', 'Steam Deck - Valve Certified Refurbished', 'Steam Machine', 'Steam Frame', 'Valve Index'])
+      expect(toGame(item(9, name), NOW)?.hardware).toBe(true)
+    expect(toGame(item(10, 'Stardew Valley'), NOW)?.hardware).toBe(false)
+    expect(toGame(item(11, 'Steamworld Dig'), NOW)?.hardware).toBe(false)
+  })
+
   it('sync replaces each list with what its source saw, in the store order; an empty read keeps the list', async () => {
     const db = await openTestDb()
     const bySource: Record<string, SourcesItem[]> = {
@@ -68,6 +75,9 @@ describe('Steam lists from OpenVibe.Sources', () => {
     const gappy = steamPageHtml({ top: [g(1, 'First', { position: 0 }), g(2, 'Second', { position: 2 })], sale: [], new: [], observed_at: NOW }, 'https://openvibe.games', shell, NOW)
     expect(gappy).toContain('<span class="rank" aria-label="Number 2">2</span>')
     expect(gappy).not.toContain('aria-label="Number 3"')
+    const hw = steamPageHtml({ top: [g(4165910, 'Steam Machine', { windows: true, mac: true })], sale: [], new: [], observed_at: NOW }, 'https://openvibe.games', shell, NOW)
+    expect(hw).toContain('<span class="pf">Hardware</span>')
+    expect(hw).not.toContain('<span class="pf">Windows</span>')
     expect(html).toContain('<span>Free</span>')
     expect(html).toMatch(/<span class="off">−50%<\/span><span>\$7\.49<\/span><span class="was">\$14\.99<\/span>/)
     expect(html).toContain('A &lt;New&gt; Game')

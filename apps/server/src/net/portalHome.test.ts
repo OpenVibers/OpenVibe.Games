@@ -42,6 +42,7 @@ const game = (appid: number, name: string, extra: Partial<SteamGame> = {}): Stea
   windows: true,
   mac: false,
   linux: false,
+  hardware: false,
   discount_ends_at: null,
   observed_at: NOW - 2 * 3600_000,
   ...extra,
