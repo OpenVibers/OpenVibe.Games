@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_LAYOUT, NARROW, capSize, loadLayout } from './workspace.js'
+import { DEFAULT_LAYOUT, NARROW, capSize, layoutKey, loadLayout } from './workspace.js'
 
 // Codex's UI note #79 (12-08): at 320 px the map editor's canvas column was zero wide, the outliner and inspector
 // taking 560 px between them. A first visit on a phone opens with the side panels folded; a saved layout is kept.
@@ -16,6 +16,12 @@ describe('the workspace layout on a phone', () => {
   it('a saved layout is the person\'s, whatever the width', () => {
     const saved = JSON.stringify({ ...DEFAULT_LAYOUT, collapsed: { outliner: false, inspector: true, dock: false } })
     expect(loadLayout(saved, 320).collapsed).toEqual({ outliner: false, inspector: true, dock: false })
+  })
+  it('a phone keeps its layout apart from a desktop\'s (UI notes #1448/#1449)', () => {
+    expect(layoutKey(320)).toBe('openvibe.editor.workspace.narrow')
+    expect(layoutKey(NARROW - 1)).toBe('openvibe.editor.workspace.narrow')
+    expect(layoutKey(NARROW)).toBe('openvibe.editor.workspace')
+    expect(layoutKey(1440)).toBe('openvibe.editor.workspace')
   })
   it('NARROW is a phone or small tablet, under the 1100 px desktop cut', () => {
     expect(NARROW).toBeGreaterThanOrEqual(700)
