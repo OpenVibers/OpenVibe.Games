@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { escapeHtml } from '../net/notFound.js'
 import type { SteamCatalog, SteamGame } from './steamCatalog.js'
+import { HARDWARE } from './steamCatalog.js'
 
 /**
  * GET /steam: Steam's featured lists (top sellers, deals, new releases) as the store showed them at the last read, each
@@ -93,7 +94,8 @@ function card(g: SteamGame, now: number, rank: number | null): string {
       ? `<span class="off">−${g.discount_percent}%</span><span>${escapeHtml(money(g.final_price, g.currency))}</span><span class="was">${escapeHtml(money(g.original_price, g.currency))}</span>`
       : `<span>${escapeHtml(money(g.final_price, g.currency)) || 'See the store'}</span>`
   // A device runs no OS from this list: it says Hardware instead (UI note #1396).
-  const platforms = g.hardware ? ['Hardware'] : ([g.windows && 'Windows', g.mac && 'macOS', g.linux && 'Linux'].filter(Boolean) as string[])
+  // Read from the name when drawn as well: lists stored before a sync carry no hardware field.
+  const platforms = g.hardware || HARDWARE.test(g.name) ? ['Hardware'] : ([g.windows && 'Windows', g.mac && 'macOS', g.linux && 'Linux'].filter(Boolean) as string[])
   const ends = endsIn(g.discount_ends_at, now)
   return `<li class="game">
   ${g.header_image ? `<img class="art" src="${escapeHtml(g.header_image)}" alt="" loading="lazy" decoding="async" width="460" height="215" referrerpolicy="no-referrer">` : '<span class="art" aria-hidden="true"></span>'}
