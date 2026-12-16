@@ -31,6 +31,15 @@ export interface WorkspaceLayout {
 
 const KEY = 'openvibe.editor.workspace'
 
+/**
+ * Where a layout is kept: a phone's apart from a desktop's (12-16, Codex's UI notes #1448/#1449: a layout saved at
+ * desktop width reopened the outliner and inspector at 320 px, the map a narrow strip between them). Each width keeps
+ * the person's own choices; a first visit on a phone still opens folded.
+ */
+export function layoutKey(width: number): string {
+  return width < NARROW ? `${KEY}.narrow` : KEY
+}
+
 export const DEFAULT_LAYOUT: WorkspaceLayout = {
   outliner: 260,
   inspector: 300,
@@ -97,13 +106,16 @@ export interface WorkspaceElements {
  */
 export class Workspace {
   private layout: WorkspaceLayout
+  private readonly key: string
   private readonly listeners = new Set<(l: WorkspaceLayout) => void>()
 
   constructor(
     private readonly els: WorkspaceElements,
     private readonly storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage,
   ) {
-    this.layout = loadLayout(safeGet(storage, KEY), typeof window === 'undefined' ? Infinity : window.innerWidth)
+    const width = typeof window === 'undefined' ? Infinity : window.innerWidth
+    this.key = layoutKey(width)
+    this.layout = loadLayout(safeGet(storage, this.key), width)
     this.apply()
     if (typeof window !== 'undefined') {
       window.addEventListener('resize', () => this.apply())
@@ -160,7 +172,7 @@ export class Workspace {
   private commit(): void {
     this.apply()
     try {
-      this.storage.setItem(KEY, JSON.stringify(this.layout))
+      this.storage.setItem(this.key, JSON.stringify(this.layout))
     } catch {
       // Storage being unavailable must not break the layout.
     }
