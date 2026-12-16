@@ -34,6 +34,8 @@ export interface SteamGame {
   windows: boolean
   mac: boolean
   linux: boolean
+  /** Valve's own devices (Steam Deck, Machine, Frame, Controller, Link, Valve Index): no OS to run on. */
+  hardware: boolean
   discount_ends_at: number | null
   observed_at: number
 }
@@ -55,6 +57,10 @@ const text = (v: unknown, max: number): string | null =>
 const STEAM_IMAGE = /^https:\/\/(?:shared\.)?(?:akamai|cloudflare|fastly)\.steamstatic\.com\/[^\s"'<>]+$|^https:\/\/cdn\.(?:akamai|cloudflare)\.steamstatic\.com\/[^\s"'<>]+$/
 
 /** One Sources item → a list row, or null when it is not a usable game (or not seen recently). */
+/** Valve's hardware sells in the same top-sellers list as games; Steam's list says nothing of it, so its names do
+ *  (12-16, UI note #1396: Steam Machine showed Windows and macOS). */
+export const HARDWARE = /^(?:Steam (?:Deck|Machine|Frame|Controller|Link)|Valve Index)\b/i
+
 export function toGame(item: SourcesItem, now: number): SteamGame | null {
   if (!item || item.removed) return null
   const f = item.fields ?? {}
@@ -76,6 +82,7 @@ export function toGame(item: SourcesItem, now: number): SteamGame | null {
     windows: f.windows === true,
     mac: f.mac === true,
     linux: f.linux === true,
+    hardware: HARDWARE.test(name),
     discount_ends_at: ends && ends > 0 ? ends * 1000 : null,
     observed_at: seen,
   }

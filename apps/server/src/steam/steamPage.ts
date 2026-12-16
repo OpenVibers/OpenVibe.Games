@@ -92,7 +92,8 @@ function card(g: SteamGame, now: number, rank: number | null): string {
     g.discount_percent > 0 && g.original_price != null
       ? `<span class="off">−${g.discount_percent}%</span><span>${escapeHtml(money(g.final_price, g.currency))}</span><span class="was">${escapeHtml(money(g.original_price, g.currency))}</span>`
       : `<span>${escapeHtml(money(g.final_price, g.currency)) || 'See the store'}</span>`
-  const platforms = [g.windows && 'Windows', g.mac && 'macOS', g.linux && 'Linux'].filter(Boolean) as string[]
+  // A device runs no OS from this list: it says Hardware instead (UI note #1396).
+  const platforms = g.hardware ? ['Hardware'] : ([g.windows && 'Windows', g.mac && 'macOS', g.linux && 'Linux'].filter(Boolean) as string[])
   const ends = endsIn(g.discount_ends_at, now)
   return `<li class="game">
   ${g.header_image ? `<img class="art" src="${escapeHtml(g.header_image)}" alt="" loading="lazy" decoding="async" width="460" height="215" referrerpolicy="no-referrer">` : '<span class="art" aria-hidden="true"></span>'}
