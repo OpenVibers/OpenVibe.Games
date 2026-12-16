@@ -183,8 +183,15 @@ function showSignedOut(titles: PlayTitle[]): void {
     0,
   )
   pageTitle.textContent = 'Achievements in every game'
-  pageLede.textContent =
-    'Every achievement in every OpenVibe game, and how many players have earned each. Sign in with your OpenVibe account to see the ones you have unlocked.'
+  // Signed in on OpenVibe but not yet here (12-16, UI notes #1264/#1476: the header showed the person while this page
+  // said "Sign in to see yours"; a browser with more than one account needs one tap to choose, so the silent sign-in
+  // cannot do it alone). The button says what it does for someone the network already knows.
+  const known = /(?:^|;\s*)ov_sso_hint=account(?:;|$)/.test(document.cookie)
+  pageLede.textContent = known
+    ? 'Every achievement in every OpenVibe game, and how many players have earned each. You are signed in on OpenVibe: one tap shows the ones you have unlocked.'
+    : 'Every achievement in every OpenVibe game, and how many players have earned each. Sign in with your OpenVibe account to see the ones you have unlocked.'
+  const signinLink = signin.querySelector('a.btn.primary')
+  if (signinLink && known) signinLink.textContent = 'Show my achievements'
   signin.hidden = false
   status.textContent = ''
   summary.hidden = false

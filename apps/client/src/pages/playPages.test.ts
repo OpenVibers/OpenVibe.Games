@@ -40,4 +40,11 @@ describe('the Play pages on OpenVibe.Games', () => {
     const css = readFileSync(fileURLToPath(new URL('./play-pages.css', import.meta.url)), 'utf8')
     expect(css).toMatch(/@media \(max-width: 640px\) \{\s*\.tabs \{\s*flex-wrap: wrap;\s*overflow-x: visible;/)
   })
+  // UI notes #1264/#1476 (12-16): signed in on OpenVibe (the header showed the person) but not yet on Games, the page
+  // said "Sign in to see yours". For a person the network knows (ov_sso_hint=account) the button says what it does.
+  it('a person the network knows is offered Show my achievements, not Sign in', () => {
+    const src = readFileSync(fileURLToPath(new URL('./achievements.ts', import.meta.url)), 'utf8')
+    expect(src).toContain('/(?:^|;\\s*)ov_sso_hint=account(?:;|$)/.test(document.cookie)')
+    expect(src).toContain("if (signinLink && known) signinLink.textContent = 'Show my achievements'")
+  })
 })
