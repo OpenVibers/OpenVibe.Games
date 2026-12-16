@@ -137,8 +137,13 @@ function apply(): void {
   if (!t.boards.some((b) => b.id === board)) board = t.boards[0]?.id ?? ''
   const def = t.boards.find((b) => b.id === board)
   title.textContent = t.name
-  lede.textContent = t.summary
-    ? `${t.summary} ${period === 'week' ? 'This week, from Monday 00:00 UTC.' : 'All time.'}`
+  const boardSummary = t.summary
+    ? period === 'week'
+      ? t.summary
+      : t.summary.replace(/\bweek['’]s\b/i, 'all-time')
+    : '';
+  lede.textContent = boardSummary
+    ? `${boardSummary} ${period === 'week' ? 'This week, from Monday 00:00 UTC.' : 'All time.'}`
     : period === 'week'
       ? "This week's board, from Monday 00:00 UTC."
       : 'The all-time board.'
