@@ -379,6 +379,10 @@
       .play-cta:hover {
         transform: translateY(-3px) scale(1.02);
       }
+      :root[data-theme-mode="light"] .play-cta,
+      :root[data-theme-mode="light"] .play-cta::after {
+        box-shadow: var(--shadow-lg, 0 8px 32px rgba(0, 0, 0, 0.12));
+      }
       /* A second game: full width like the featured card, with a shorter shot. */
       .game-card.wide {
         grid-column: 1 / -1;
@@ -935,6 +939,7 @@
       <a href="https://openvibe.network/">Network</a>
     </nav>
 
+    <main id="main">
     <header>
       <p class="hero-title">Open<b>Vibe.Games</b></p>
       <h1 class="hero-h1">Free games that start in a browser tab</h1>
@@ -1380,6 +1385,8 @@
     </section>
     </details>
     <script>(function(){var d=document.getElementById("home-shipped");if(!d)return;var k='ov_fold_'+'home-shipped';var s=null;try{s=localStorage.getItem(k)}catch(e){}if(s==='open'){d.open=true;return}if(s==='closed'){d.open=false;return}var t=0;if(window.matchMedia&&window.matchMedia('(max-width:640px)').matches){t=Date.now();d.open=false}d.addEventListener('toggle',function(){if(Date.now()-t<300)return;try{localStorage.setItem(k,d.open?'open':'closed')}catch(e){}})})();</script>
+
+    </main>
 
     <!-- Shared cross-site footer (/shared/footer.js, this site's pinned copy): network links, legal, signed-in row. -->
     <footer id="ov-footer" class="ovf"></footer>

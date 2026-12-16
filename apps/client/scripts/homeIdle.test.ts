@@ -20,4 +20,17 @@ describe('home Play buttons', () => {
     expect(frames).toMatch(/opacity/)
     expect(frames).not.toMatch(/box-shadow|transform: (?!none)|width|height/)
   })
+  it('uses the soft theme shadow in light themes, not the accent glow', () => {
+    expect(html).toMatch(/:root\[data-theme-mode="light"\] \.play-cta,\s*:root\[data-theme-mode="light"\] \.play-cta::after \{\s*box-shadow: var\(--shadow-lg, 0 8px 32px rgba\(0, 0, 0, 0\.12\)\);\s*\}/)
+  })
+})
+
+describe('home landmarks', () => {
+  it('puts the hero and game sections in main#main for the shared skip link', () => {
+    const main = html.indexOf('<main id="main">')
+    expect(main).toBeGreaterThan(-1)
+    expect(main).toBeLessThan(html.indexOf('<header>'))
+    expect(html.indexOf('</main>')).toBeGreaterThan(html.indexOf('<details class="gm-fold-block"'))
+    expect(html.indexOf('</main>')).toBeLessThan(html.indexOf('<footer id="ov-footer"'))
+  })
 })
