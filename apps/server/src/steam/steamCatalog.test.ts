@@ -78,6 +78,10 @@ describe('Steam lists from OpenVibe.Sources', () => {
     const hw = steamPageHtml({ top: [g(4165910, 'Steam Machine', { windows: true, mac: true })], sale: [], new: [], observed_at: NOW }, 'https://openvibe.games', shell, NOW)
     expect(hw).toContain('<span class="pf">Hardware</span>')
     expect(hw).not.toContain('<span class="pf">Windows</span>')
+    // A list stored before the field existed: the name still says it (the 12-16 deploy showed Windows until the next sync).
+    const stored = { ...g(4165910, 'Steam Machine', { windows: true }) } as Record<string, unknown>; delete stored.hardware
+    const old = steamPageHtml({ top: [stored as never], sale: [], new: [], observed_at: NOW }, 'https://openvibe.games', shell, NOW)
+    expect(old).toContain('<span class="pf">Hardware</span>')
     expect(html).toContain('<span>Free</span>')
     expect(html).toMatch(/<span class="off">−50%<\/span><span>\$7\.49<\/span><span class="was">\$14\.99<\/span>/)
     expect(html).toContain('A &lt;New&gt; Game')
