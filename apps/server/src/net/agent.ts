@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { casualGameOf, casualPageHtml, casualTwinHtml } from '../casual/page.js'
+import { casualGameOf, casualTwinHtml } from '../casual/page.js'
 
 /**
  * The agent layer (openvibe-shared/agent-layer) for the game server. The server is raw node:http, not
