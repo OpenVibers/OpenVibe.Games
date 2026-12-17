@@ -35,7 +35,7 @@ export function createGamesIndexNow(host: string, key: string, log: Logger): Sha
   // Shared 4.464 silences pinging under NODE_ENV=test, which clears its key-file route too.
   // The key file is not a ping: keep serving it whenever a key is configured.
   const keyFile = (req: IncomingMessage, res: ServerResponse, next?: () => void): unknown => {
-    if (typeof next === 'function' && (!req || !req.url || !new RegExp(`^/${trimmed}\.txt/?$`).test(String(req.url).split('?')[0]))) return next()
+    if (typeof next === 'function' && (!req || !req.url || !new RegExp(`^/${trimmed}\.txt/?$`).test(String(req.url).replace(/\?.*$/, '')))) return next()
     res.statusCode = 200
     res.setHeader('Content-Type', 'text/plain; charset=utf-8')
     res.setHeader('Cache-Control', 'public, max-age=3600')
