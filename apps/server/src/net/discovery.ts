@@ -362,9 +362,10 @@ function llmsFullBody(): string {
  * nodes for every crawler; nothing about the reader.
  */
 /** A free browser game as a WebApplication, with the free offer Google's Software Apps check looks for. */
-function freeGameApp(o: { name: string; url: string; description: string; keywords: string }): unknown {
+function freeGameApp(o: { name: string; url: string; description: string; keywords: string }): Record<string, unknown> {
+  const app = seo.jsonLd.softwareApp({ ...o, category: 'GameApplication' }) as Record<string, unknown>
   return {
-    ...seo.jsonLd.softwareApp({ ...o, category: 'GameApplication' }),
+    ...app,
     isAccessibleForFree: true,
     offers: {
       '@type': 'Offer',
