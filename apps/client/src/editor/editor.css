@@ -1103,3 +1103,7 @@ button.primary {
     display: none;
   }
 }
+
+/* Task 100 (12-16): editor chrome keeps dark-surface text tokens in light themes (#2315). */
+.workspace { --text-primary: #f2f4f8; --text-secondary: #c7d0db; --text-muted: #9aa4b0; --accent: #e8b54a; --accent-light: #e8b54a; }
+.dock-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
