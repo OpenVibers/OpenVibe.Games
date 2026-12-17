@@ -26,6 +26,7 @@ import {
   type EventSink,
 } from '../platform/gameEvents.js'
 import type { GamesActorLimits } from '../net/actorLimits.js'
+import type { SharedIndexNow } from '../net/indexnow.js'
 import type { NetworkUser } from '../net/networkAuth.js'
 import type { WorldSearchIndex } from './searchIndex.js'
 import type { WorldSharing } from './sharing.js'
@@ -75,6 +76,8 @@ export interface WorldRouteOptions {
   events?: { db: Db; sink: EventSink; siteUrl: string }
   /** Published worlds in OpenVibe.Search (searchIndex.ts), synced in the same transaction as the events. */
   search?: WorldSearchIndex
+  /** The public site and its boot-time IndexNow client, shared with the key-file route. */
+  indexNow?: { siteUrl: string; client: Pick<SharedIndexNow, 'enabled' | 'pingSoon'> }
   /** The share.v1 row next to each world (worlds/sharing.ts): a draft's Specific-people list, and the one check. */
   sharing?: WorldSharing
   /** Whether worlds' scripts run here (GAMES_CREATOR_SCRIPTS); they are kept either way. */
@@ -635,7 +638,25 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
           )
         return next
       })
-      if (!updated) fail(404, 'world_not_found')
+      if (!updated) return fail(404, 'world_not_found')
+      const indexNow = opts.indexNow
+      // withEvents has committed (or the standalone update finished). Nominate only a public
+      // canonical page, never a draft, hidden world, unchanged replay or editor-only view change.
+      if (
+        indexNow?.client.enabled &&
+        updated.status === 'published' &&
+        (world.status !== 'published' ||
+          world.title !== updated.title ||
+          world.summary !== updated.summary)
+      ) {
+        try {
+          const canonical = new URL(`/worlds/${encodeURIComponent(updated.id)}`, indexNow.siteUrl)
+          const sitemap = new URL('/sitemap.xml', canonical)
+          indexNow.client.pingSoon([canonical.href, sitemap.href])
+        } catch {
+          opts.log.warn('World IndexNow queue failed', { world: id })
+        }
+      }
       if (patch.status) {
         await opts.sharing?.syncFromStatus(id, patch.status).catch((err) => opts.log.warn('world share audience not synced', { world: id, error: String(err?.message ?? err) }))
       }

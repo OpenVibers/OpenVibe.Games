@@ -291,6 +291,10 @@ describe('crawl artifacts (plan T11)', () => {
     expect(other.status).toBe(404)
   })
 
+  it('keeps serving when INDEXNOW_KEY is malformed', () => {
+    expect(createGamesIndexNow('https://openvibe.games', 'not a valid key', log).enabled).toBe(false)
+  })
+
   it('injects the home page JSON-LD built by openvibe-shared/seo: WebSite + the primary type', async () => {
     const r = await send('/')
     expect(r.status).toBe(200)
