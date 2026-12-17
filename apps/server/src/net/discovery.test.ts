@@ -310,6 +310,8 @@ describe('crawl artifacts (plan T11)', () => {
     const nodes = blocks.map((b) => JSON.parse(b[1] ?? '{}') as Record<string, unknown>)
     expect(nodes[0]?.['url']).toBe('https://openvibe.games')
     expect(nodes[2]?.['applicationCategory']).toBe('GameApplication')
+    expect(nodes[2]?.['offers']).toMatchObject({ '@type': 'Offer', price: '0', priceCurrency: 'USD' })
+    expect(nodes[2]?.['isAccessibleForFree']).toBe(true)
     // Nothing private or per-user in the served nodes.
     const text = JSON.stringify(nodes)
     for (const p of PRIVATE) expect(text).not.toContain(p)

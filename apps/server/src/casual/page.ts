@@ -59,6 +59,14 @@ export function casualAbout(id: string): string {
   ].join(' ')
 }
 
+/** The game's clean Markdown-twin source: the name, tagline and how to play, without the client loading splash. */
+export function casualTwinHtml(id: string): string | null {
+  const pack = CASUAL_GAMES[id]
+  if (!pack) return null
+  const url = `${SITE}/play/${pack.id}`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(pack.name)} · OpenVibe.Games</title><meta name="description" content="${esc(pack.tagline)}"><link rel="canonical" href="${url}"></head><body><main><h1>${esc(pack.name)}</h1>${casualAbout(id)}</main></body></html>`
+}
+
 let memo: { path: string; mtimeMs: number; raw: string } | null = null
 
 /** The built page for one game (the file is read once per build). */

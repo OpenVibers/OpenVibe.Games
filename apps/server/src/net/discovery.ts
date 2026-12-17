@@ -361,23 +361,36 @@ function llmsFullBody(): string {
  * kit's WebApplication, category GameApplication) and the portal page that carries them. The same
  * nodes for every crawler; nothing about the reader.
  */
+/** A free browser game as a WebApplication, with the free offer Google's Software Apps check looks for. */
+function freeGameApp(o: { name: string; url: string; description: string; keywords: string }): unknown {
+  return {
+    ...seo.jsonLd.softwareApp({ ...o, category: 'GameApplication' }),
+    isAccessibleForFree: true,
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'USD',
+      availability: 'https://schema.org/InStock',
+      url: o.url,
+    },
+  }
+}
+
 export function homeJsonLd(): unknown[] {
   return [
     seo.jsonLd.website({ name: SITE_NAME, url: SITE, description: DESCRIPTION }),
     seo.jsonLd.organization(),
-    seo.jsonLd.softwareApp({
+    freeGameApp({
       name: 'Scraplandia',
       url: `${PLAY}/`,
       description: GAME_DESCRIPTION,
-      category: 'GameApplication',
       keywords: 'browser game, multiplayer, physics sandbox, survival, building, openvibe',
     }),
     ...Object.values(CASUAL_GAMES).map((pack) =>
-      seo.jsonLd.softwareApp({
+      freeGameApp({
         name: pack.name,
         url: `${SITE}/play/${pack.id}`,
         description: pack.tagline,
-        category: 'GameApplication',
         keywords: 'browser game, idle game, hero collector, mobile, free to play, openvibe',
       }),
     ),
@@ -598,11 +611,10 @@ export function casualJsonLdTag(packId: string): string {
   const pack = CASUAL_GAMES[packId]
   if (!pack) return ''
   return seo.jsonLdTag(
-    seo.jsonLd.softwareApp({
+    freeGameApp({
       name: pack.name,
       url: `${SITE}/play/${pack.id}`,
       description: pack.tagline,
-      category: 'GameApplication',
       keywords: 'browser game, idle game, hero collector, mobile, free to play, openvibe',
     }),
   )
