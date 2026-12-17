@@ -364,8 +364,7 @@ function llmsFullBody(): string {
 /** A free browser game as a WebApplication, with the free offer Google's Software Apps check looks for. */
 function freeGameApp(o: { name: string; url: string; description: string; keywords: string }): Record<string, unknown> {
   const app = seo.jsonLd.softwareApp({ ...o, category: 'GameApplication' }) as Record<string, unknown>
-  return {
-    ...app,
+  return Object.assign({}, app, {
     isAccessibleForFree: true,
     offers: {
       '@type': 'Offer',
@@ -374,7 +373,7 @@ function freeGameApp(o: { name: string; url: string; description: string; keywor
       availability: 'https://schema.org/InStock',
       url: o.url,
     },
-  }
+  })
 }
 
 export function homeJsonLd(): unknown[] {
