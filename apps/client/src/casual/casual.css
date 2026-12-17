@@ -341,19 +341,19 @@
   color: #fff;
 }
 .el-flame {
-  background: #ff6b3d;
+  background: #c0552e;
 }
 .el-tide {
   background: #2f8ff0;
 }
 .el-grove {
-  background: #2fa84f;
+  background: #257d3d;
 }
 .el-dawn {
-  background: #e0a400;
+  background: #a87800;
 }
 .el-dusk {
-  background: #8b5cf6;
+  background: #6e49c7;
 }
 .el-bg-flame {
   background: radial-gradient(circle at 50% 30%, #ffb38a, #e2502a 75%);
