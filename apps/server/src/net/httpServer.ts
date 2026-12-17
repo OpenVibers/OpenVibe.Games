@@ -35,7 +35,7 @@ import type { GamesActorLimits } from './actorLimits.js'
 import { resolveClientAddress } from './clientAddress.js'
 import { sendNotFound, type NotFoundLink } from './notFound.js'
 import { versionSharedRefs } from './sharedAssets.js'
-import { discoveryHandler, homeJsonLdTags, jsonLdTagsOf } from './discovery.js'
+import { discoveryHandler, gamesFeedHead, homeJsonLdTags, jsonLdTagsOf, type FeedWorld } from './discovery.js'
 import {
   addAgentHead,
   agentLinkFor,
@@ -81,10 +81,18 @@ export function portalHtml(filePath: string): string {
     return portalMemo.html
   const raw = readFileSync(filePath, 'utf8')
   const html = versionSharedRefs(
-    raw.includes('</head>') ? raw.replace('</head>', `${homeJsonLdTags()}\n  </head>`) : raw,
+    raw.includes('</head>')
+      ? raw.replace('</head>', `${homeJsonLdTags()}\n  ${gamesFeedHead()}\n  </head>`)
+      : raw,
   )
   portalMemo = { path: filePath, mtimeMs, html }
   return html
+}
+
+/** Add the RSS/Atom feed links to an HTML page's head, once (openvibe-shared/seo.feedLinkTags). */
+function addFeedHead(html: string): string {
+  if (html.includes('rel="alternate" type="application/rss+xml"')) return html
+  return html.includes('</head>') ? html.replace('</head>', `${gamesFeedHead()}\n</head>`) : html
 }
 
 /** The portal with its live parts (portalHome.ts) in place of the build's markers, and their JSON-LD in the head. */
@@ -251,6 +259,8 @@ export interface HttpPlatformHooks {
   clientAddress?: (req: IncomingMessage) => string
   /** The home page's live sections (./portalHome.ts); the static portal alone when absent. */
   homeSections?: () => Promise<HomeParts>
+  /** Published public worlds for /feed.xml and /feed.atom (the listPublished query behind /api/worlds). */
+  worldsFeed?: () => Promise<FeedWorld[]>
 }
 
 /** The token endpoint's answer, for both the code and the jwt-bearer grant. */
@@ -391,7 +401,7 @@ export function createHttpServer(
     if (serveIndexNow?.(req, res)) return
     // Crawl artifacts (plan T11): /robots.txt, /sitemap.xml, /llms.txt and /llms-full.txt, built by
     // openvibe-shared/seo.
-    if (discoveryHandler(req, res)) return
+    if (discoveryHandler(req, res, platform)) return
     // The site's own legal pages (plan T11 decision 6): /terms, /privacy, /dmca. Before the SPA and the
     // static fallback so they never resolve to a file or the landing page.
     if (serveLegal(req, res)) return
@@ -1115,7 +1125,7 @@ export function createHttpServer(
       const page = readPageFile(filePath)
       if (page) {
         const canonical = canonicalOf(page) ?? `${DEFAULT_PORTAL_URL.replace(/\/+$/, '')}/`
-        const body = addAgentHead(page, canonical)
+        const body = addFeedHead(addAgentHead(page, canonical))
         sendPage(req, res, body, {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-cache',
@@ -1152,7 +1162,7 @@ export function createHttpServer(
     if (filePath.endsWith('.html')) {
       // play.html and editor.html are build output too: their /shared/ references
       // get the pinned file's hash so the browser can keep it for a year.
-      const body = versionSharedRefs(readFileSync(filePath, 'utf8'))
+      const body = addFeedHead(versionSharedRefs(readFileSync(filePath, 'utf8')))
       sendPage(req, res, body, headers)
       return
     }

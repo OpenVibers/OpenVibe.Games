@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
@@ -67,6 +68,24 @@ interface SeoToolkit {
   llmsFull(o: LlmsFullOptions): string
   robotsTxt(o: { sitemaps?: string[]; disallow?: string[]; allow?: string[] }): string
   sitemapXml(urls: SeoUrl[]): string
+  feedXml(o: {
+    title: string
+    link: string
+    description: string
+    language?: string
+    updated?: string | number | Date
+    selfUrl?: string
+    items: Array<{
+      title: string
+      link: string
+      guid?: string
+      description?: string
+      published?: string | number | Date
+      updated?: string | number | Date
+      author?: string
+    }>
+  }, opts: { format: 'rss' | 'atom' }): string
+  feedLinkTags(o: { rss?: string; atom?: string; title?: string }): string
   jsonLd: {
     website(o: { name: string; url: string; description: string }): unknown
     organization(o?: Record<string, unknown>): unknown
@@ -302,6 +321,11 @@ function llmsBody(): string {
         note: 'search and AI crawlers are welcome on the public pages',
       },
       {
+        title: 'Feeds',
+        url: `${SITE}/feed.xml`,
+        note: `RSS and Atom (${SITE}/feed.atom) for new and updated games`,
+      },
+      {
         title: 'Full text (llms-full.txt)',
         url: `${SITE}/llms-full.txt`,
         note: 'this site’s public pages as one text document, for a model to read whole',
@@ -415,12 +439,35 @@ function send(res: ServerResponse, type: string, body: string): void {
   res.end(body)
 }
 
+/** The head tags for the site's RSS and Atom feeds (openvibe-shared/seo.feedLinkTags). */
+export function gamesFeedHead(): string {
+  return seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', title: 'OpenVibe.Games: new and updated games' })
+}
+
+export interface FeedWorld {
+  id: string
+  title: string
+  summary?: string | null
+  ownerName?: string
+  status?: string
+  publishedAt?: number | string | null
+  updatedAt?: number | string | null
+}
+export interface DiscoveryHooks {
+  /** Published public worlds for /feed.xml and /feed.atom (the same listPublished query as /api/worlds). */
+  worldsFeed?: () => Promise<FeedWorld[]>
+}
+
 /**
  * Answers the crawl artifacts this server owns. Returns true when it handled the request, so the
  * router in httpServer drops through to nothing else. HEAD answers like GET without a body (node
  * suppresses it), so a crawler can read the headers first.
  */
-export function discoveryHandler(rq: IncomingMessage, res: ServerResponse): boolean {
+export function discoveryHandler(
+  rq: IncomingMessage,
+  res: ServerResponse,
+  hooks?: DiscoveryHooks,
+): boolean {
   const url = (rq.url ?? '/').split('?')[0] ?? '/'
   const icon = APP_ICON_RE.exec(url)
   if (
@@ -430,6 +477,8 @@ export function discoveryHandler(rq: IncomingMessage, res: ServerResponse): bool
     url !== '/llms-full.txt' &&
     url !== '/openapi.json' &&
     url !== '/manifest.webmanifest' &&
+    url !== '/feed.xml' &&
+    url !== '/feed.atom' &&
     !icon
   ) {
     return false
@@ -437,6 +486,62 @@ export function discoveryHandler(rq: IncomingMessage, res: ServerResponse): bool
   if (rq.method !== 'GET' && rq.method !== 'HEAD') {
     res.writeHead(405, { allow: 'GET, HEAD' })
     res.end()
+    return true
+  }
+  if (url === '/feed.xml' || url === '/feed.atom') {
+    const format = url === '/feed.xml' ? 'rss' : 'atom'
+    void (async () => {
+      let worlds: FeedWorld[] = []
+      try {
+        worlds = hooks?.worldsFeed ? await hooks.worldsFeed() : []
+      } catch {
+        worlds = []
+      }
+      const items = worlds
+        .filter((w) => w && w.status === 'published')
+        .slice(0, 50)
+        .map((w) => {
+          const publishedMs = Number(w.publishedAt ?? w.updatedAt ?? 0)
+          const updatedMs = Number(w.updatedAt ?? w.publishedAt ?? publishedMs)
+          return {
+            title: String(w.title || 'Creator world'),
+            link: `${SITE}/worlds/${encodeURIComponent(String(w.id))}`,
+            guid: `urn:openvibe.games:world:${String(w.id)}`,
+            description: String(w.summary || `A creator world by ${w.ownerName || 'someone'} on OpenVibe.Games.`).replace(/\s+/g, ' ').trim().slice(0, 500),
+            ...(Number.isFinite(publishedMs) && publishedMs > 0 ? { published: new Date(publishedMs).toISOString() } : {}),
+            ...(Number.isFinite(updatedMs) && updatedMs > 0 ? { updated: new Date(updatedMs).toISOString() } : {}),
+            ...(w.ownerName ? { author: String(w.ownerName) } : {}),
+          }
+        })
+      const xml = seo.feedXml({
+        title: 'OpenVibe.Games: new and updated games',
+        link: `${SITE}/worlds`,
+        description: 'The newest and updated public games and creator worlds on OpenVibe.Games.',
+        language: 'en',
+        selfUrl: `${SITE}${url}`,
+        items,
+      }, { format })
+      const etag = `"${createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`
+      const headers = {
+        'content-type': `${format === 'rss' ? 'application/rss+xml' : 'application/atom+xml'}; charset=utf-8`,
+        'cache-control': 'public, max-age=300',
+        etag,
+      }
+      const inm = rq.headers['if-none-match']
+      if (inm && String(inm).split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
+        const { 'content-type': _type, ...kept } = headers
+        res.writeHead(304, kept)
+        res.end()
+        return
+      }
+      res.writeHead(200, { ...headers, 'content-length': String(Buffer.byteLength(xml)) })
+      res.end(rq.method === 'HEAD' ? undefined : xml)
+    })().catch(() => {
+      if (!res.headersSent) {
+        res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+        res.end('Feeds are unavailable right now.')
+      }
+    })
     return true
   }
   if (url === '/openapi.json') {

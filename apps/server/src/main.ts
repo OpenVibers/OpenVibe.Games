@@ -1447,6 +1447,7 @@ async function main(): Promise<void> {
       limits: actorLimits,
       clientAddress,
       homeSections,
+      worldsFeed: () => creatorWorlds.listPublished(50, 0),
     },
     ticketStore,
     createGamesIndexNow(

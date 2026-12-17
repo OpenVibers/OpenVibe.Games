@@ -10,6 +10,7 @@ import { loadConfig } from '../config.js'
 import { ServerMetrics } from '../observability/metrics.js'
 import { createHttpServer } from './httpServer.js'
 import { createGamesIndexNow } from './indexnow.js'
+import type { FeedWorld } from './discovery.js'
 
 /**
  * The crawl artifacts of plan T11 (audit §4 items 1-2): /robots.txt, /sitemap.xml, /llms.txt and
@@ -24,6 +25,12 @@ const APEX = 'openvibe.games'
 const PRIVATE = ['/auth/', '/api/', '/metrics', '/editor']
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 const INDEXNOW_KEY = 'testkey0testkey0'
+const FEED_WORLDS: FeedWorld[] = [
+  { id: 'wnew', title: 'Newest World', summary: 'Built by <b>Kim</b>', ownerName: 'Kim', status: 'published', publishedAt: Date.parse('2026-12-16T12:00:00Z'), updatedAt: Date.parse('2026-12-16T13:00:00Z') },
+  { id: 'wold', title: 'Older World', summary: 'A calm place', ownerName: 'Lee', status: 'published', publishedAt: Date.parse('2026-12-15T12:00:00Z'), updatedAt: Date.parse('2026-12-15T12:00:00Z') },
+  { id: 'wdraft', title: 'Draft World', summary: 'Not public', ownerName: 'Sam', status: 'draft', publishedAt: Date.parse('2026-12-17T12:00:00Z'), updatedAt: Date.parse('2026-12-17T12:00:00Z') },
+  { id: 'whidden', title: 'Hidden World', summary: 'Hidden', ownerName: 'Sam', status: 'hidden', publishedAt: Date.parse('2026-12-17T12:00:00Z'), updatedAt: Date.parse('2026-12-17T12:00:00Z') },
+]
 
 interface Reply {
   status: number
@@ -86,6 +93,10 @@ beforeAll(async () => {
     join(dist, 'play.html'),
     '<!doctype html><html><head><title>game page</title></head><body>game</body></html>',
   )
+  writeFileSync(
+    join(dist, 'worlds.html'),
+    '<!doctype html><html><head><title>worlds page</title><link rel="canonical" href="https://openvibe.games/worlds" /></head><body>worlds</body></html>',
+  )
   // Two instances of the same server over the same build: one with no IndexNow key (off) and one
   // with a key (on), so the difference is the configuration and nothing else.
   server = createHttpServer(
@@ -97,7 +108,7 @@ beforeAll(async () => {
     undefined,
     undefined,
     undefined,
-    undefined,
+    { worldsFeed: async () => FEED_WORLDS },
     undefined,
     // No INDEXNOW_KEY: the same wiring as main.ts, with the key unset — the whole "off" state.
     createGamesIndexNow('https://openvibe.games', loadConfig({}).indexnowKey, log),
@@ -213,6 +224,39 @@ describe('crawl artifacts (plan T11)', () => {
       const vis = ([] as string[]).concat(op['x-openvibe-visibility'] ?? [])
       expect(vis.length > 0 && vis.every((v) => v === 'internal')).toBe(false)
     }
+  })
+
+  it('serves /feed.xml and /feed.atom: newest public games, validators, head links and llms Feeds line', async () => {
+    const rss = await send('/feed.xml')
+    expect(rss.status).toBe(200)
+    expect(rss.headers['content-type']).toBe('application/rss+xml; charset=utf-8')
+    expect(rss.headers['cache-control']).toBe('public, max-age=300')
+    expect(rss.headers.etag).toBeTruthy()
+    expect(rss.body).toContain('<rss version="2.0"')
+    expect(rss.body).toContain('<title>Newest World</title><link>https://openvibe.games/worlds/wnew</link>')
+    expect(rss.body).toContain('<guid isPermaLink="false">urn:openvibe.games:world:wnew</guid>')
+    expect(rss.body).toContain('<description>Built by &lt;b&gt;Kim&lt;/b&gt;</description>')
+    expect(rss.body.indexOf('Newest World')).toBeLessThan(rss.body.indexOf('Older World'))
+    expect(rss.body).not.toContain('Draft World')
+    expect(rss.body).not.toContain('Hidden World')
+    const atom = await send('/feed.atom')
+    expect(atom.status).toBe(200)
+    expect(atom.headers['content-type']).toBe('application/atom+xml; charset=utf-8')
+    expect(atom.headers['cache-control']).toBe('public, max-age=300')
+    expect(atom.headers.etag).toBeTruthy()
+    expect(atom.body).toContain('<feed xmlns="http://www.w3.org/2005/Atom"')
+    expect(atom.body).toContain('<title>Newest World</title><link href="https://openvibe.games/worlds/wnew"/>')
+    expect(atom.body).not.toContain('Draft World')
+    const cached = await send('/feed.atom', { headers: { 'if-none-match': String(atom.headers.etag) } })
+    expect(cached.status).toBe(304)
+    for (const p of ['/', '/worlds']) {
+      const page = await send(p)
+      expect(page.status).toBe(200)
+      expect(page.body).toContain('<link rel="alternate" type="application/rss+xml" title="OpenVibe.Games: new and updated games" href="/feed.xml">')
+      expect(page.body).toContain('<link rel="alternate" type="application/atom+xml" title="OpenVibe.Games: new and updated games" href="/feed.atom">')
+    }
+    const llms = await send('/llms.txt')
+    expect(llms.body).toContain('- [Feeds](https://openvibe.games/feed.xml): RSS and Atom (https://openvibe.games/feed.atom) for new and updated games')
   })
 
   it('serves /llms-full.txt: text/plain, the home page, and nothing robots keeps out', async () => {
