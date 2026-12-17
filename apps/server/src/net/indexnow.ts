@@ -30,7 +30,18 @@ export function createGamesIndexNow(host: string, key: string, log: Logger): Sha
   const trimmed = String(key ?? '').trim()
   // createIndexNow() itself refuses a key that is not 8–128 hex/alphanumeric; an unset key is the
   // supported "off" case and is passed through as null.
-  return shared.createIndexNow({ host, key: trimmed === '' ? null : trimmed, log })
+  const client = shared.createIndexNow({ host, key: trimmed === '' ? null : trimmed, log })
+  if (!trimmed) return client
+  // Shared 4.464 silences pinging under NODE_ENV=test, which clears its key-file route too.
+  // The key file is not a ping: keep serving it whenever a key is configured.
+  const keyFile = (req: IncomingMessage, res: ServerResponse, next?: () => void): unknown => {
+    if (typeof next === 'function' && (!req || !req.url || !new RegExp(`^/${trimmed}\.txt/?$`).test(String(req.url).split('?')[0]))) return next()
+    res.statusCode = 200
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+    res.setHeader('Cache-Control', 'public, max-age=3600')
+    return res.end(trimmed)
+  }
+  return { ...client, enabled: true, keyFile }
 }
 
 /**
