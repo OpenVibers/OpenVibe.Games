@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { casualGameOf, casualPageHtml } from '../casual/page.js'
+import { casualGameOf, casualTwinHtml } from '../casual/page.js'
 
 /**
  * The agent layer (openvibe-shared/agent-layer) for the game server. The server is raw node:http, not
@@ -114,7 +114,10 @@ export async function agentPageFor(
   if (casual) {
     const file = join(root, 'casual.html')
     if (!existsSync(file)) return null
-    return { html: casualPageHtml(file, casual), canonical: `${SITE}/play/${casual}` }
+    // The twin reads the game's description, not the client's "Summoning your heroes…" loading screen (#2357).
+    const twin = casualTwinHtml(casual)
+    if (!twin) return null
+    return { html: twin, canonical: `${SITE}/play/${casual}` }
   }
   if (clean === '/') {
     const portal = ctx.portalHtml ? await ctx.portalHtml() : null
