@@ -694,9 +694,18 @@ body.ovg-frame-hidden #ov-footer {
 .viewport {
   grid-area: viewport;
   position: relative;
-  /* The grid cell is a layout placeholder: the canvas sits behind the whole
-   * window, so this must not swallow the pointer before it gets there. */
+  /* The brush controls get their own row. A visible model pixel must reach
+   * the canvas, not a colour field floating over it. No brush: row two is zero. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   pointer-events: none;
+}
+.viewport > #game {
+  position: relative;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
 }
 /* …but the canvas itself, and anything floating over it, still takes input. */
 #game,
@@ -740,6 +749,15 @@ body.ovg-frame-hidden #ov-footer {
 }
 .strip.on {
   display: flex;
+}
+#brush-strip {
+  position: static;
+  grid-row: 2;
+  min-width: 0;
+  overflow-x: auto;
+}
+#brush-strip > .ctl {
+  flex: none;
 }
 .ctl {
   display: flex;

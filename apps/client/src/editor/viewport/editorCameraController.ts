@@ -212,16 +212,19 @@ export class EditorCameraController {
    * and used as a page position is silently off by the width of a panel).
    */
   worldToScreen(p: Vector3): [number, number] {
-    const { scene } = this.opts
+    const { scene, camera, canvas } = this.opts
     const engine = scene.getEngine()
-    const r = Vector3.Project(
-      p,
-      Matrix.Identity(),
-      scene.getTransformMatrix(),
-      this.opts.camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight()),
-    )
-    const rect = this.opts.canvas.getBoundingClientRect()
-    return [Math.round(r.x + rect.left), Math.round(r.y + rect.top)]
+    const renderHeight = engine.getRenderHeight()
+    const viewport = camera.viewport.toGlobal(engine.getRenderWidth(), renderHeight)
+    // The ray uses a bottom-origin viewport; Project takes a top-origin one.
+    viewport.y = renderHeight - viewport.y - viewport.height
+    // Use the same current camera as the ray. The scene's matrix is from the
+    // last frame, but the brush row can already have resized the canvas.
+    const cameraTransform = camera.getViewMatrix().multiply(camera.getProjectionMatrix())
+    const r = Vector3.Project(p, Matrix.IdentityReadOnly, cameraTransform, viewport)
+    const rect = canvas.getBoundingClientRect()
+    const scale = engine.getHardwareScalingLevel()
+    return [Math.round(rect.left + r.x * scale), Math.round(rect.top + r.y * scale)]
   }
 
   /** Page pixels → canvas pixels, the inverse of `worldToScreen`. */
