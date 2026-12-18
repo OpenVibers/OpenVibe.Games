@@ -277,10 +277,9 @@ const screenOf = (id: string): Promise<[number, number]> =>
   }, id)
 
 /**
- * A screen point on `id` where a brush stroke reaches the canvas. An object's centre can sit under the brush settings
- * bar the paint and sculpt tools open along the viewport's bottom edge, and a stroke there lands on the bar, not the
- * canvas. So walk up from the centre until the point and a ±20 px box around it (the strokes wander that far) are all
- * the canvas and all pick `id`.
+ * A screen point on `id` where the whole ±20 px stroke reaches the object.
+ * Start at its projected centre and walk up until the nearby points are
+ * all on the canvas and all pick `id`.
  */
 const paintPointOf = async (id: string): Promise<[number, number]> => {
   const [cx, cy] = await screenOf(id)
@@ -315,9 +314,8 @@ const clickObject = async (id: string, mods: string[] = []): Promise<void> => {
     console.log(
       `    · pre-click ${id} state=${await ev(page, (p) => p.interactionState())} sel=${JSON.stringify(await ev(page, (p) => p.selectionIds()))}`,
     )
-  // The projection uses the last RENDERED camera matrix, so after a camera
-  // change it can be a frame stale. Verify the aim against the editor's own
-  // picker and re-project until it actually lands on the target.
+  // Verify the aim against the actual picker while the camera and model
+  // views settle, rather than assuming a projected origin is selectable.
   let x = 0
   let y = 0
   for (let i = 0; i < 25; i++) {
@@ -1749,6 +1747,22 @@ section('W. Painting imported models')
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
         first,
       )) as [number, number]
+      const brushLayout = await pg.evaluate(([x, y]) => {
+        const canvas = document.getElementById('game')!
+        const bounds = canvas.getBoundingClientRect()
+        const strip = document.getElementById('brush-strip')!.getBoundingClientRect()
+        return {
+          onCanvas: document.elementFromPoint(x, y) === canvas,
+          besideCanvas: strip.top >= bounds.bottom - 1,
+          withinWidth: strip.right <= bounds.right + 1 && strip.left >= bounds.left - 1,
+        }
+      }, at)
+      const hit = await probeArgs(pg, ([p, x, y]) => p.pickIdAt(x as number, y as number), ...at)
+      ok(
+        'the real pointer reaches the intended model, clear of the brush controls',
+        brushLayout.onCanvas && brushLayout.besideCanvas && brushLayout.withinWidth && hit === first,
+        { ...brushLayout, hit, expected: first },
+      )
       await pg.mouse.move(at[0], at[1])
       await pg.waitForTimeout(150)
       await pg.mouse.down()

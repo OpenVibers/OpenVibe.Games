@@ -192,8 +192,8 @@ export function buildShell(
   inspector.append(inspectorHead, inspectorBody)
 
   const viewport = el('div', 'viewport')
-  // Tool control strips float over the viewport's bottom edge: they belong
-  // to the active tool, not to a dock tab, and they must not push it around.
+  // Tool controls belong to the active tool, not to a dock tab. The brush
+  // gets a row outside the drawing surface so its fields never swallow a stroke.
   const brush = el('div', 'strip', 'brush-strip')
   brush.append(
     labelled('Radius', slider('radius', 1, 40, 0.5, 6)),
