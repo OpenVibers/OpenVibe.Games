@@ -30,7 +30,10 @@ export function createGamesIndexNow(host: string, key: string, log: Logger): Sha
   const trimmed = String(key ?? '').trim()
   // createIndexNow() itself refuses a key that is not 8–128 hex/alphanumeric; an unset key is the
   // supported "off" case and is passed through as null.
-  return shared.createIndexNow({ host, key: trimmed === '' ? null : trimmed, log })
+  const client = shared.createIndexNow({ host, key: trimmed === '' ? null : trimmed, log })
+  // Shared's `enabled` also turns false while pings are silenced (NODE_ENV=test/drill); serving the
+  // key file only depends on a key being configured, so mount it on that.
+  return Object.assign({}, client, { enabled: trimmed !== '' })
 }
 
 /**
