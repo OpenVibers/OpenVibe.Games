@@ -28,13 +28,17 @@ const shared = createRequire(import.meta.url)('openvibe-shared/indexnow') as Ind
 export function createGamesIndexNow(host: string, key: string, log: Logger): SharedIndexNow {
   const trimmed = String(key ?? '').trim()
   const warn = (message: string) => log.warn(message)
+  let client: SharedIndexNow
   try {
-    return shared.createIndexNow({ host, key: trimmed || null, log: warn })
+    client = shared.createIndexNow({ host, key: trimmed || null, log: warn })
   } catch {
     // A malformed optional key must not keep the game from starting. Never log the key value.
     warn('IndexNow disabled: INDEXNOW_KEY must be 8–128 alphanumeric characters')
     return shared.createIndexNow({ host, key: null, log: warn })
   }
+  // The valid key file is still served when Shared silences pings in tests or drills.
+  // pingSoon retains Shared's own guard; enabling the route cannot enable outbound pings.
+  return trimmed && !client.enabled ? { ...client, enabled: true } : client
 }
 
 /**

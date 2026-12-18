@@ -285,6 +285,19 @@ describe('the casual page', () => {
     expect((await fetch(`${base}/casual.html`)).status).toBe(404)
   })
 
+  it('serves a clean Markdown twin without the loading splash (#2357)', async () => {
+    const md = await fetch(`${base}/play/vibe-heroes.md`)
+    expect(md.status).toBe(200)
+    expect(md.headers.get('content-type')).toContain('text/markdown')
+    const text = await md.text()
+    expect(text).not.toContain('Summoning your heroes')
+    expect(text).toContain('Vibe Heroes')
+    expect(text).toContain('Collect heroes, fuse their shards')
+    const acc = await fetch(`${base}/play/vibe-heroes`, { headers: { accept: 'text/markdown' } })
+    expect(acc.headers.get('content-type')).toContain('text/markdown')
+    expect(await acc.text()).not.toContain('Summoning your heroes')
+  })
+
   it('names only real games and escapes what it writes', () => {
     expect(casualGameOf('/play/vibe-heroes')).toBe('vibe-heroes')
     expect(casualGameOf('/play/../etc')).toBeNull()

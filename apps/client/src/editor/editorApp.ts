@@ -1070,8 +1070,9 @@ export async function bootEditor(): Promise<void> {
 
   engine.runRenderLoop(() => scene.render())
   window.addEventListener('resize', () => engine.resize())
-  // The canvas fills a grid cell, so dragging a panel resizes it too.
-  new ResizeObserver(() => engine.resize()).observe(shell.viewport)
+  // Panels and the brush row can both resize the drawing surface. Babylon's
+  // render buffer and picking coordinates must follow the canvas, not its parent.
+  new ResizeObserver(() => engine.resize()).observe(canvas)
 
   ui.refreshAll()
 
