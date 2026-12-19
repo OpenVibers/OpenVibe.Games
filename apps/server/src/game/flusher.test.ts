@@ -358,13 +358,9 @@ describe('write-behind flusher', () => {
     expect(await store.players.findById('p1')).not.toBeNull()
     expect(await rows()).toBe(1)
 
-    // A failed transaction writes neither.
-    let fail = true
-    const { store: flaky, txCount } = flakyStore(store, () => {
-      const now = fail
-      fail = false
-      return now
-    })
+    // A failed transaction writes neither: every attempt fails, so the save is retried until the backoff runs
+    // out and nothing is written.
+    const { store: flaky, txCount } = flakyStore(store, () => true)
     const failing = new Flusher(flaky, new ServerMetrics(), log, recorder)
     // The save fails for good, so it is retried until the backoff runs out: the same number of attempts
     // as the production backoff (four delays, five tries), without fifteen seconds of waiting for them.
@@ -374,7 +370,7 @@ describe('write-behind flusher', () => {
       [10, 20, 40, 80],
     )
     await failing.drain()
-    expect(txCount()).toBe(5, 'the save is retried until the backoff runs out')
+    expect(txCount()).toBe(5)
     expect(await store.players.findById('p2')).toBeNull()
     expect(await rows()).toBe(1)
   })
