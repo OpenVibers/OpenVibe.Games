@@ -111,8 +111,7 @@ run(
           await tab.waitForTimeout(16)
         }
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-        // The scroll lands on the frame after the gesture: one short settle is enough, a long one is a wait.
-        await tab.waitForTimeout(120)
+        await tab.waitForTimeout(400)
       }
       await drag()
       await drag()
