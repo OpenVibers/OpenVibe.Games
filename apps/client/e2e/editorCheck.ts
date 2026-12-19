@@ -1815,28 +1815,40 @@ section('W. Painting imported models')
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
         bare,
       )) as [number, number]
-      // The pointer must really reach the UV-less model: it stands close to the two
-      // quads placed before it, and one of them can be in front of it, so the
-      // stroke lands on the wrong object and the model records no paint at all.
-      let paintAt = bareAt
+      // The pointer must really reach the UV-less model before anything is painted
+      // on it. The scene is still settling after the placement - the camera moves
+      // to the new object and the mesh arrives a moment later - and until the
+      // pointer hits the model the stroke is recorded nowhere at all. So the
+      // projection is taken again and again until the model answers the pick, and
+      // the stroke is put on a pixel where only this model stands.
+      let paintAt: [number, number] = bareAt
       let bareHit = ''
-      for (const [dx, dy] of [
-        [0, 0], [0, -8], [0, 8], [-8, 0], [8, 0],
-        [0, -16], [0, 16], [-16, 0], [16, 0],
-        [0, -24], [0, 24], [-24, 0], [24, 0],
-        [0, -32], [0, 32], [-32, 0], [32, 0],
-      ]) {
-        const hit = await probeArgs(
+      const bareDeadline = Date.now() + 20_000
+      while (Date.now() < bareDeadline) {
+        const at = (await probeArgs(
           pg,
-          ([p, x, y]) => p.pickIdAt(x as number, y as number),
-          bareAt[0] + dx,
-          bareAt[1] + dy,
-        )
-        if (hit === bare) {
-          bareHit = hit
-          paintAt = [bareAt[0] + dx, bareAt[1] + dy] as [number, number]
-          break
+          ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
+          bare,
+        )) as [number, number]
+        for (const [dx, dy] of [
+          [0, 0], [0, -8], [0, 8], [-8, 0], [8, 0],
+          [0, -16], [0, 16], [-16, 0], [16, 0],
+          [0, -24], [0, 24], [-24, 0], [24, 0],
+        ]) {
+          const hit = await probeArgs(
+            pg,
+            ([p, x, y]) => p.pickIdAt(x as number, y as number),
+            at[0] + dx,
+            at[1] + dy,
+          )
+          if (hit === bare) {
+            bareHit = hit
+            paintAt = [at[0] + dx, at[1] + dy]
+            break
+          }
         }
+        if (bareHit === bare) break
+        await pg.waitForTimeout(250)
       }
       ok('the pointer reaches the UV-less model', bareHit === bare, {
         bareAt,
