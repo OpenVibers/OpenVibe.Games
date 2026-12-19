@@ -111,10 +111,23 @@ run(
           await tab.waitForTimeout(16)
         }
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-        await tab.waitForTimeout(400)
+      }
+      // Poll for the page to actually move instead of sleeping a fixed settle after each drag:
+      // the first drag normally scrolls the page at once (seen on the first poll), and only a
+      // drag that moved nothing is followed by the second one, as before.
+      const pageScrolled = async () => {
+        const t0 = Date.now()
+        while (Date.now() - t0 < 2000) {
+          if ((await tab.evaluate(() => scrollY)) > 0) return true
+          await tab.waitForTimeout(50)
+        }
+        return false
       }
       await drag()
-      await drag()
+      if (!(await pageScrolled())) {
+        await drag()
+        await pageScrolled()
+      }
       expect(await tab.evaluate(() => scrollY)).toBeGreaterThan(0)
     } finally {
       await browser.close()
