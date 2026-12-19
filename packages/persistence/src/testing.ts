@@ -1,5 +1,5 @@
-import { PGlite } from '@electric-sql/pglite'
-import { createDb, type Db } from 'openvibe-sdk/db'
+import type { Db } from 'openvibe-sdk/db'
+import { createTestDb } from 'openvibe-sdk/testing'
 import { openPgStore, type PgPersistenceStore } from './pg/pgStore.js'
 import { MIGRATIONS_DIR } from './migrations.js'
 
@@ -8,6 +8,11 @@ import { MIGRATIONS_DIR } from './migrations.js'
  * once, so what the tests exercise is the real PostgreSQL schema and the real openvibe-sdk/db layer.
  * Starting PGlite (WASM) is expensive, so the instance is shared and emptied between tests instead of
  * recreated; each `openTestStore()` sees an empty schema.
+ *
+ * The database itself comes from the SDK's test database (openvibe-sdk/testing): the first process
+ * migrates it and leaves the migrated database in the SDK's snapshot cache, every later one loads that
+ * file instead of migrating again. Migrating a fresh database costs seconds; loading the snapshot costs
+ * a fraction of that, and the schema it loads is the same one the migrations produce.
  */
 export { MIGRATIONS_DIR }
 
@@ -48,10 +53,8 @@ let shared: Db | null = null
 
 async function ensureDb(): Promise<Db> {
   if (!shared) {
-    const pg = new PGlite()
-    const db = createDb({ pglite: pg, service: 'games-test' })
-    await db.migrate({ dir: MIGRATIONS_DIR })
-    shared = db
+    const test = await createTestDb({ migrations: MIGRATIONS_DIR, store: 'pglite', service: 'games' })
+    shared = test.db
   }
   await shared.query(`TRUNCATE ${TABLES} RESTART IDENTITY CASCADE`)
   return shared
