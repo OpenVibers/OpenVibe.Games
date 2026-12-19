@@ -1006,6 +1006,11 @@ async function main(): Promise<void> {
     resolveClientAddress(req, config.trustProxy)
   // Published creator worlds in OpenVibe.Search (worlds/searchIndex.ts): through the outbox, so only with events on.
   const gamesSiteUrl = config.oauth?.selfUrl ?? 'https://openvibe.games'
+  const gamesIndexNow = createGamesIndexNow(
+    gamesSiteUrl,
+    config.indexnowKey,
+    log.child({ system: 'indexnow' }),
+  )
   const worldSearch = outbox
     ? createWorldSearchIndex({
         db,
@@ -1064,6 +1069,7 @@ async function main(): Promise<void> {
     log: log.child({ system: 'worlds' }),
     perPerson: config.creatorWorldsPerPerson,
     events: { db, sink, siteUrl: gamesSiteUrl },
+    indexNow: { siteUrl: gamesSiteUrl, client: gamesIndexNow },
     ...(worldSearch ? { search: worldSearch } : {}),
     ...(worldSharing ? { sharing: worldSharing } : {}),
   })
@@ -1450,11 +1456,7 @@ async function main(): Promise<void> {
       worldsFeed: () => creatorWorlds.listPublished(50, 0),
     },
     ticketStore,
-    createGamesIndexNow(
-      config.oauth?.selfUrl ?? 'https://openvibe.games',
-      config.indexnowKey,
-      log.child({ system: 'indexnow' }),
-    ),
+    gamesIndexNow,
     config.placeId,
     // One map document per place: surf maps are separate files, each built-in place has its own document (an absent
     // file is an empty map, not a 404), and anything else has no map.

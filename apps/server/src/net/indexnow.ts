@@ -7,18 +7,17 @@ import type { Logger } from '@openvibe/shared'
  * changed in one POST. Mounted once at boot; when INDEXNOW_KEY is unset nothing is served and
  * nothing is sent.
  *
- * There are no user-created public pages here — the portal and the game page are the site's only
- * public pages and they change with a deploy, not with a publish — so this site pings nothing.
- * What it does serve is the key file the protocol requires engines to fetch before trusting a
- * batch, so a future publish path can ping without touching this wiring.
+ * The world routes queue the canonical public world page and sitemap after publication commits.
+ * The HTTP server uses the same instance to serve the key file needed to trust the batch.
  */
 
 export interface SharedIndexNow {
   keyFile(req: IncomingMessage, res: ServerResponse, next: () => void): unknown
   enabled: boolean
+  pingSoon(urls: string[]): number
 }
 interface IndexNowFactory {
-  createIndexNow(o: { host: string; key: string | null; log: Logger }): SharedIndexNow
+  createIndexNow(o: { host: string; key: string | null; log: (message: string) => void }): SharedIndexNow
 }
 const shared = createRequire(import.meta.url)('openvibe-shared/indexnow') as IndexNowFactory
 
@@ -28,20 +27,18 @@ const shared = createRequire(import.meta.url)('openvibe-shared/indexnow') as Ind
  */
 export function createGamesIndexNow(host: string, key: string, log: Logger): SharedIndexNow {
   const trimmed = String(key ?? '').trim()
-  // createIndexNow() itself refuses a key that is not 8–128 hex/alphanumeric; an unset key is the
-  // supported "off" case and is passed through as null.
-  const client = shared.createIndexNow({ host, key: trimmed === '' ? null : trimmed, log })
-  if (!trimmed) return client
-  // Shared 4.464 silences pinging under NODE_ENV=test, which clears its key-file route too.
-  // The key file is not a ping: keep serving it whenever a key is configured.
-  const keyFile = (req: IncomingMessage, res: ServerResponse, next?: () => void): unknown => {
-    if (typeof next === 'function' && (!req || !req.url || !new RegExp('^/' + trimmed + '\\.txt/?$').test(String(req.url).replace(/\?.*$/, '')))) return next()
-    res.statusCode = 200
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8')
-    res.setHeader('Cache-Control', 'public, max-age=3600')
-    return res.end(trimmed)
+  const warn = (message: string) => log.warn(message)
+  let client: SharedIndexNow
+  try {
+    client = shared.createIndexNow({ host, key: trimmed || null, log: warn })
+  } catch {
+    // A malformed optional key must not keep the game from starting. Never log the key value.
+    warn('IndexNow disabled: INDEXNOW_KEY must be 8–128 alphanumeric characters')
+    return shared.createIndexNow({ host, key: null, log: warn })
   }
-  return { ...client, enabled: true, keyFile }
+  // The valid key file is still served when Shared silences pings in tests or drills.
+  // pingSoon retains Shared's own guard; enabling the route cannot enable outbound pings.
+  return trimmed && !client.enabled ? { ...client, enabled: true } : client
 }
 
 /**
