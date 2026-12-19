@@ -186,7 +186,8 @@ describe('write-behind flusher', () => {
 
   it('drain gives up at its deadline while a transaction hangs', async () => {
     const store = await openTestStore()
-    const flusher = new Flusher(slowStore(store, 2000), new ServerMetrics(), log, undefined)
+    // The transaction hangs for a second, so it is still in flight when the drain deadline passes.
+    const flusher = new Flusher(slowStore(store, 1000), new ServerMetrics(), log, undefined)
     flusher.checkpoint(() => payload({ entityUpserts: [entityDto('slow')] }))
     const t0 = performance.now()
     expect(await flusher.drain(100)).toBe(false)
@@ -357,18 +358,19 @@ describe('write-behind flusher', () => {
     expect(await store.players.findById('p1')).not.toBeNull()
     expect(await rows()).toBe(1)
 
-    // A failed transaction writes neither.
-    let fail = true
-    const { store: flaky } = flakyStore(store, () => {
-      const now = fail
-      fail = false
-      return now
-    })
+    // A failed transaction writes neither: every attempt fails, so the save is retried until the backoff runs
+    // out and nothing is written.
+    const { store: flaky, txCount } = flakyStore(store, () => true)
     const failing = new Flusher(flaky, new ServerMetrics(), log, recorder)
+    // The save fails for good, so it is retried until the backoff runs out: the same number of attempts
+    // as the production backoff (four delays, five tries), without fifteen seconds of waiting for them.
     failing.savePlayer(
       payload({ leaving: true, characters: [character(playerDto('p2', 'Other'))] }),
+      () => false,
+      [10, 20, 40, 80],
     )
     await failing.drain()
+    expect(txCount()).toBe(5)
     expect(await store.players.findById('p2')).toBeNull()
     expect(await rows()).toBe(1)
   })

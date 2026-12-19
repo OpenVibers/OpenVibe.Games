@@ -1815,10 +1815,51 @@ section('W. Painting imported models')
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
         bare,
       )) as [number, number]
-      await pg.mouse.move(bareAt[0], bareAt[1])
+      // The pointer must really reach the UV-less model before anything is painted
+      // on it. The scene is still settling after the placement - the camera moves
+      // to the new object and the mesh arrives a moment later - and until the
+      // pointer hits the model the stroke is recorded nowhere at all. So the
+      // projection is taken again and again until the model answers the pick, and
+      // the stroke is put on a pixel where only this model stands.
+      let paintAt: [number, number] = bareAt
+      let bareHit = ''
+      const bareDeadline = Date.now() + 20_000
+      while (Date.now() < bareDeadline) {
+        const at = (await probeArgs(
+          pg,
+          ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
+          bare,
+        )) as [number, number]
+        for (const [dx, dy] of [
+          [0, 0], [0, -8], [0, 8], [-8, 0], [8, 0],
+          [0, -16], [0, 16], [-16, 0], [16, 0],
+          [0, -24], [0, 24], [-24, 0], [24, 0],
+        ]) {
+          const hit = await probeArgs(
+            pg,
+            ([p, x, y]) => p.pickIdAt(x as number, y as number),
+            at[0] + dx,
+            at[1] + dy,
+          )
+          if (hit === bare) {
+            bareHit = hit
+            paintAt = [at[0] + dx, at[1] + dy]
+            break
+          }
+        }
+        if (bareHit === bare) break
+        await pg.waitForTimeout(250)
+      }
+      ok('the pointer reaches the UV-less model', bareHit === bare, {
+        bareAt,
+        paintAt,
+        bareHit,
+        expected: bare,
+      })
+      await pg.mouse.move(paintAt[0], paintAt[1])
       await pg.waitForTimeout(150)
       await pg.mouse.down()
-      await pg.mouse.move(bareAt[0] + 4, bareAt[1] + 4)
+      await pg.mouse.move(paintAt[0] + 4, paintAt[1] + 4)
       await pg.waitForTimeout(80)
       await pg.mouse.up()
       await pg.waitForTimeout(500)
