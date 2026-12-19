@@ -1815,10 +1815,39 @@ section('W. Painting imported models')
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
         bare,
       )) as [number, number]
-      await pg.mouse.move(bareAt[0], bareAt[1])
+      // The pointer must really reach the UV-less model: it stands close to the two
+      // quads placed before it, and one of them can be in front of it, so the
+      // stroke lands on the wrong object and the model records no paint at all.
+      let paintAt = bareAt
+      let bareHit = ''
+      for (const [dx, dy] of [
+        [0, 0], [0, -8], [0, 8], [-8, 0], [8, 0],
+        [0, -16], [0, 16], [-16, 0], [16, 0],
+        [0, -24], [0, 24], [-24, 0], [24, 0],
+        [0, -32], [0, 32], [-32, 0], [32, 0],
+      ]) {
+        const hit = await probeArgs(
+          pg,
+          ([p, x, y]) => p.pickIdAt(x as number, y as number),
+          bareAt[0] + dx,
+          bareAt[1] + dy,
+        )
+        if (hit === bare) {
+          bareHit = hit
+          paintAt = [bareAt[0] + dx, bareAt[1] + dy] as [number, number]
+          break
+        }
+      }
+      ok('the pointer reaches the UV-less model', bareHit === bare, {
+        bareAt,
+        paintAt,
+        bareHit,
+        expected: bare,
+      })
+      await pg.mouse.move(paintAt[0], paintAt[1])
       await pg.waitForTimeout(150)
       await pg.mouse.down()
-      await pg.mouse.move(bareAt[0] + 4, bareAt[1] + 4)
+      await pg.mouse.move(paintAt[0] + 4, paintAt[1] + 4)
       await pg.waitForTimeout(80)
       await pg.mouse.up()
       await pg.waitForTimeout(500)
