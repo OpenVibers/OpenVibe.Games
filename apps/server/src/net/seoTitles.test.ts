@@ -7,7 +7,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it } from 'vitest'
-import { casualHead } from '../casual/page.js'
+import { casualHead, casualTwinHtml } from '../casual/page.js'
 import { casualJsonLdTag, homeJsonLd, llmsBody } from './discovery.js'
 import { updatesHandler } from './updatesPage.js'
 
@@ -15,7 +15,15 @@ describe('casual game heads and JSON-LD', () => {
   it('a casual game head title says play free online', () => {
     const head = casualHead('vibe-heroes')
     expect(head).toContain('<title>Play Vibe Heroes Free Online in Your Browser</title>')
+    expect(head).toContain('property="og:title" content="Play Vibe Heroes Free Online in Your Browser"')
+    expect(head).toContain('name="twitter:title" content="Play Vibe Heroes Free Online in Your Browser"')
     expect(head).toContain('name="description"')
+  })
+
+  it('the Markdown twin carries the same title as HTML, OG and X', () => {
+    const twin = casualTwinHtml('vibe-heroes') ?? ''
+    expect(twin).toContain('<title>Play Vibe Heroes Free Online in Your Browser</title>')
+    expect(twin).not.toContain('Vibe Heroes · OpenVibe.Games</title>')
   })
 
   it('the served casual JSON-LD carries the feature list', () => {
