@@ -301,6 +301,6 @@ describe('the casual page', () => {
   it('names only real games and escapes what it writes', () => {
     expect(casualGameOf('/play/vibe-heroes')).toBe('vibe-heroes')
     expect(casualGameOf('/play/../etc')).toBeNull()
-    expect(casualHead('vibe-heroes')).toContain('<title>Vibe Heroes · OpenVibe.Games</title>')
+    expect(casualHead('vibe-heroes')).toContain('<title>Play Vibe Heroes Free Online in Your Browser</title>')
   })
 })

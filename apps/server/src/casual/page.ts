@@ -24,7 +24,7 @@ export function casualHead(id: string): string {
   const pack = CASUAL_GAMES[id]
   if (!pack) return ''
   const url = `${SITE}/play/${pack.id}`
-  const title = `${pack.name} · OpenVibe.Games`
+  const title = `Play ${pack.name} Free Online in Your Browser`
   const image = `${SITE}/casual/${pack.id}/card.png`
   return [
     `<title>${esc(title)}</title>`,

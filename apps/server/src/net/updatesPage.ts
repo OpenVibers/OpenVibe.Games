@@ -37,9 +37,9 @@ export function updatesHandler(req: NodeRequire = createRequire(import.meta.url)
       name: SITE_NAME,
       service: 'games',
       lang: 'en',
-      title: `What shipped on ${SITE_NAME}`,
+      title: `${SITE_NAME} Changelog — What Shipped`,
       siteName: SITE_NAME,
-      description: `Every change deployed to ${SITE_NAME}, newest first.`,
+      description: `Every change shipped on ${SITE_NAME}, newest first: new games, worlds, features and fixes, each linked to its commit.`,
       canonical: `${SITE_URL}/updates`,
       robots: 'index, follow',
       // The site's icon, as on every other page (apps/client/*.html): without it the browser asks for /favicon.ico (404).
