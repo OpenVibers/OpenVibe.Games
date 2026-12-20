@@ -278,7 +278,7 @@ function publicPageDocs(): PublicPageDoc[] {
 }
 
 /** The /llms.txt body: what the site is, its public pages and its machine-readable endpoints. */
-function llmsBody(): string {
+export function llmsBody(): string {
   return seo.llmsTxt({
     name: SITE_NAME,
     // AGT-5: each of Games' own pages is linked at its Markdown twin; `base` keeps Scraplandia (play.openvibe.games)
@@ -330,6 +330,21 @@ function llmsBody(): string {
         url: `${SITE}/llms-full.txt`,
         note: 'this site’s public pages as one text document, for a model to read whole',
       },
+      {
+        title: 'OpenVibe.Live — watch players stream these games live',
+        url: 'https://openvibe.live',
+        note: 'free live streaming from the browser: stream your own gameplay or watch others play',
+      },
+      {
+        title: 'OpenVibe.Chat — talk with other players',
+        url: 'https://openvibe.chat',
+        note: 'group chat rooms and voice for hanging out with the people you play with',
+      },
+      {
+        title: 'OpenVibe.Network — one free account for every OpenVibe site',
+        url: 'https://openvibe.network',
+        note: 'sign in once here and on every OpenVibe site; your characters, achievements and saves follow you',
+      },
     ],
   })
 }
@@ -362,9 +377,11 @@ function llmsFullBody(): string {
  * nodes for every crawler; nothing about the reader.
  */
 /** A free browser game as a WebApplication, with the free offer Google's Software Apps check looks for. */
-function freeGameApp(o: { name: string; url: string; description: string; keywords: string }): Record<string, unknown> {
-  const app = seo.jsonLd.softwareApp({ ...o, category: 'GameApplication' }) as Record<string, unknown>
+function freeGameApp(o: { name: string; url: string; description: string; keywords: string; featureList?: string[] }): Record<string, unknown> {
+  const { featureList, ...rest } = o
+  const app = seo.jsonLd.softwareApp({ ...rest, category: 'GameApplication' }) as Record<string, unknown>
   return Object.assign({}, app, {
+    ...(featureList ? { featureList } : {}),
     isAccessibleForFree: true,
     offers: {
       '@type': 'Offer',
@@ -385,6 +402,11 @@ export function homeJsonLd(): unknown[] {
       url: `${PLAY}/`,
       description: GAME_DESCRIPTION,
       keywords: 'browser game, multiplayer, physics sandbox, survival, building, openvibe',
+      featureList: [
+        'Persistent multiplayer world you can build in with a physgun',
+        'Play free in your browser as a guest, no download',
+        'Salvage, weld and haul your builds home from Scrap City',
+      ],
     }),
     ...Object.values(CASUAL_GAMES).map((pack) =>
       freeGameApp({
@@ -392,6 +414,11 @@ export function homeJsonLd(): unknown[] {
         url: `${SITE}/play/${pack.id}`,
         description: pack.tagline,
         keywords: 'browser game, idle game, hero collector, mobile, free to play, openvibe',
+        featureList: [
+          'Play free online in your phone browser, nothing to install',
+          'Play as a guest or with your OpenVibe account',
+          'An idle hero collector that keeps earning while you are away',
+        ],
       }),
     ),
     seo.jsonLd.webPage({
@@ -616,6 +643,11 @@ export function casualJsonLdTag(packId: string): string {
       url: `${SITE}/play/${pack.id}`,
       description: pack.tagline,
       keywords: 'browser game, idle game, hero collector, mobile, free to play, openvibe',
+      featureList: [
+        'Play free online in your phone browser, nothing to install',
+        'Play as a guest or with your OpenVibe account',
+        'An idle hero collector that keeps earning while you are away',
+      ],
     }),
   )
 }
