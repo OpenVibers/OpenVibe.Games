@@ -278,7 +278,7 @@ function publicPageDocs(): PublicPageDoc[] {
 }
 
 /** The /llms.txt body: what the site is, its public pages and its machine-readable endpoints. */
-function llmsBody(): string {
+export function llmsBody(): string {
   return seo.llmsTxt({
     name: SITE_NAME,
     // AGT-5: each of Games' own pages is linked at its Markdown twin; `base` keeps Scraplandia (play.openvibe.games)
