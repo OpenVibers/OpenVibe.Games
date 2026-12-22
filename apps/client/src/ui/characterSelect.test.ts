@@ -35,3 +35,30 @@ describe('sign-in and sign-out keep the game', () => {
     expect(authHref('login', { pathname: '/play', search: '' })).toBe('/auth/login?next=%2Fplay')
   })
 })
+
+// Games #598: a sign-out keeps only the game/world/map pick, and neither button carries authentication state back (a
+// stale ?ov_token= in the address after a sign-out would put the session straight back: main.ts stores it).
+describe('sign-in and sign-out never carry authentication state back', () => {
+  it('Log out keeps only the game, world or map', () => {
+    expect(authHref('logout', { pathname: '/', search: '?game=salvage-rush&ov_token=stale' })).toBe(
+      '/auth/logout?next=%2F%3Fgame%3Dsalvage-rush',
+    )
+    expect(
+      authHref('logout', {
+        pathname: '/play',
+        search: '?world=wabcdefghij&code=c&state=s&embed=1',
+      }),
+    ).toBe('/auth/logout?next=%2Fplay%3Fworld%3Dwabcdefghij')
+    expect(authHref('logout', { pathname: '/', search: '?map=surf_lagoon&token=t&auth=a' })).toBe(
+      '/auth/logout?next=%2F%3Fmap%3Dsurf_lagoon',
+    )
+  })
+  it('Sign in keeps the pick without the authentication parameters', () => {
+    expect(authHref('login', { pathname: '/', search: '?ov_token=stale&game=salvage-rush' })).toBe(
+      '/auth/login?next=%2F%3Fgame%3Dsalvage-rush',
+    )
+    expect(authHref('login', { pathname: '/', search: '?ov_token=stale' })).toBe(
+      '/auth/login?next=%2F',
+    )
+  })
+})

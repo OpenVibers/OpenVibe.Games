@@ -1,6 +1,7 @@
 import { MAX_CHARACTERS, type Appearance } from '@openvibe/protocol'
 import { GAME_PROMISE } from './gamePromise.js'
 import type { GameBrand } from './gameBrand.js'
+import { signInReturn, signOutReturn } from '../net/returnPath.js'
 
 /**
  * Character select: your characters in this game, and a "New character" button. There is no slot count to unlock
@@ -15,15 +16,17 @@ export interface CharacterInfo {
 }
 
 /**
- * Where the screen's Sign in and Log out go. Both come back to this address with its query, because the query picks the
- * game: on play.openvibe.games a bare `/` is Scraplandia, so a guest who signed in from /?game=salvage-rush used to
- * land in the wrong game (plan 160, Games #506/#507). The server checks `next` (sso.ts safeNext).
+ * Where the screen's Sign in and Log out go. Both come back to this address with its game/world/map pick, because the
+ * query picks the game: on play.openvibe.games a bare `/` is Scraplandia, so a guest who signed in from
+ * /?game=salvage-rush used to land in the wrong game (plan 160, Games #506/#507). Neither carries authentication state
+ * back (net/returnPath.ts); the server checks `next` (sso.ts safeNext).
  */
 export function authHref(
   action: 'login' | 'logout',
   where: Pick<Location, 'pathname' | 'search'> = location,
 ): string {
-  return `/auth/${action}?next=${encodeURIComponent(where.pathname + where.search)}`
+  const next = action === 'login' ? signInReturn(where) : signOutReturn(where)
+  return `/auth/${action}?next=${encodeURIComponent(next)}`
 }
 
 export function characterSelect(
