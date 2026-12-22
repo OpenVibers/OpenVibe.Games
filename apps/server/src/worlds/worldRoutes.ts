@@ -42,6 +42,8 @@ import type { WorldSharing } from './sharing.js'
  *   GET    /api/worlds/:id/map        its map document, ETag = revision
  *   PUT    /api/worlds/:id/map        the owner saves (If-Match: revision); a running world reloads at once
  *   PATCH  /api/worlds/:id            { title?, summary?, status?, view? } owner: draft|published, 3d|top; staff: hidden|published
+ *   GET    /api/worlds/:id/versions   its kept published versions, newest first (whoever may see the world)
+ *   POST   /api/worlds/:id/versions/:n/restore   the owner puts version n's map back; a running world reloads at once
  *   DELETE /api/worlds/:id            the owner or games staff
  */
 
@@ -155,6 +157,8 @@ function publicView(world: CreatorWorld, online: number) {
     remixes: world.remixes,
     // '3d' (first person) or 'top' (straight down on the player, a 2D view; migration 0017).
     view: world.view,
+    // The published version players get (migration 0024); 0 before the first publication.
+    version: world.version,
   }
 }
 
@@ -507,10 +511,46 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       fail(404, 'not_found')
     }
 
-    const match = /^\/api\/worlds\/([^/]+)(\/map)?$/.exec(path)
+    const match = /^\/api\/worlds\/([^/]+)(\/map|\/versions(?:\/(\d{1,6})\/restore)?)?$/.exec(path)
     if (!match) fail(404, 'not_found')
     const id = match?.[1] ?? ''
-    const isMap = match?.[2] === '/map'
+    const sub = match?.[2]
+    const isMap = sub === '/map'
+
+    if (sub === '/versions' && method === 'GET') {
+      const user = await caller(req)
+      if (!user && !(await limited('publicRead', req, res, `ip:${opts.address(req)}`))) return
+      const world = await visible(id, user)
+      const versions = await opts.store.versions(id)
+      send(res, 200, {
+        version: world.version,
+        versions: versions.map((v) => ({
+          version: v.version,
+          title: v.title,
+          revision: v.revision,
+          published_at: new Date(v.publishedAt).toISOString(),
+          // What players get now: the newest version, while the world is published.
+          live: world.status === 'published' && v.version === world.version,
+        })),
+      })
+      return
+    }
+
+    if (match?.[3] && method === 'POST') {
+      const user = await signedIn(req)
+      const world = CREATOR_WORLD_ID.test(id) ? await opts.store.get(id) : null
+      if (!world || world.ownerSubject !== user.subjectId) return fail(404, 'world_not_found')
+      if (!(await opts.limits.worldWrite(req, res, `world:${user.subjectId}`))) return
+      const version = Number(match[3])
+      const restored = await opts.store.restoreVersion(id, version, now())
+      if (!restored) return fail(404, 'version_not_found')
+      const stored = await opts.store.map(id)
+      if (stored) opts.host.applyMap(id, stored.map as MapFileV2)
+      opts.log.info('creator world version restored', { world: id, version, now: restored.version })
+      send(res, 200, ownerView(restored, online(id)), { etag: `"${restored.revision}"` })
+      return
+    }
+    if (sub && !isMap) fail(405, 'method_not_allowed')
 
     if (isMap && method === 'GET') {
       const user = await caller(req)
