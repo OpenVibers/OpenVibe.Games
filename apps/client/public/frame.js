@@ -85,7 +85,7 @@
       heading: 'Account',
       items: [
         { name: 'Sign in', url: '/auth/login?next=' + encodeURIComponent(here) },
-        { name: 'Sign out', url: '/auth/logout?next=' + encodeURIComponent(location.pathname) },
+        { name: 'Sign out', url: '/auth/logout?next=' + encodeURIComponent(here) },
         { name: 'Themes', url: NETWORK + '/themes' },
       ],
     },
@@ -103,7 +103,7 @@
       sessionUrl: '/auth/me',
       loginUrl: '/auth/login?next=' + encodeURIComponent(here),
       onLogout: function () {
-        location.href = '/auth/logout?next=' + encodeURIComponent(location.pathname)
+        location.href = '/auth/logout?next=' + encodeURIComponent(here)
       },
       links: links,
       menu: { after: [{ label: 'Map editor', href: EDITOR, icon: 'map' }] },

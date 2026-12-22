@@ -40,6 +40,17 @@ describe('the Play pages on OpenVibe.Games', () => {
     const css = readFileSync(fileURLToPath(new URL('./play-pages.css', import.meta.url)), 'utf8')
     expect(css).toMatch(/@media \(max-width: 640px\) \{\s*\.tabs \{\s*flex-wrap: wrap;\s*overflow-x: visible;/)
   })
+  // Plan 160 (Games #506/#507): the query picks the game and a bare / on the play host is Scraplandia, so the navbar's
+  // sign-out comes back to the address with its query, as its sign-in already did.
+  it("the navbar's sign-out keeps the game in the address", () => {
+    const frame = readFileSync(
+      fileURLToPath(new URL('../../public/frame.js', import.meta.url)),
+      'utf8',
+    )
+    expect(frame).toContain('var here = location.pathname + location.search')
+    expect(frame).not.toContain("'/auth/logout?next=' + encodeURIComponent(location.pathname)")
+    expect(frame.split("'/auth/logout?next=' + encodeURIComponent(here)")).toHaveLength(3)
+  })
   // UI notes #1264/#1476 (12-16): signed in on OpenVibe (the header showed the person) but not yet on Games, the page
   // said "Sign in to see yours". For a person the network knows (ov_sso_hint=account) the button says what it does.
   it('a person the network knows is offered Show my achievements, not Sign in', () => {

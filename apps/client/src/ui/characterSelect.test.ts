@@ -3,7 +3,7 @@
  * The character screen names its game (12-09, UI note #299: /play?game=salvage-rush opened on "CHOOSE YOUR SCRAPPER").
  */
 import { describe, expect, it } from 'vitest'
-import { characterSelect } from './characterSelect.js'
+import { authHref, characterSelect } from './characterSelect.js'
 import { gameBrand } from './gameBrand.js'
 
 const heading = (brand?: ReturnType<typeof gameBrand>): string => {
@@ -22,5 +22,16 @@ describe('characterSelect', () => {
   })
   it('shows a creator world its title, escaped', () => {
     expect(heading(gameBrand(null, 'Moon <b>Base</b>'))).toBe('Moon &lt;b&gt;Base&lt;/b&gt;')
+  })
+})
+
+// Plan 160 (Games #506/#507): the query picks the game, and a bare / on the play host is Scraplandia. A guest who signs in
+// or out from Salvage Rush on the character screen comes back to Salvage Rush.
+describe('sign-in and sign-out keep the game', () => {
+  it('the character screen sends the path and its query as next', () => {
+    const rush = { pathname: '/', search: '?game=salvage-rush' }
+    expect(authHref('login', rush)).toBe('/auth/login?next=%2F%3Fgame%3Dsalvage-rush')
+    expect(authHref('logout', rush)).toBe('/auth/logout?next=%2F%3Fgame%3Dsalvage-rush')
+    expect(authHref('login', { pathname: '/play', search: '' })).toBe('/auth/login?next=%2Fplay')
   })
 })

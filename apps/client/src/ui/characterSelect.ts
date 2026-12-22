@@ -14,6 +14,18 @@ export interface CharacterInfo {
   appearance: Appearance | null
 }
 
+/**
+ * Where the screen's Sign in and Log out go. Both come back to this address with its query, because the query picks the
+ * game: on play.openvibe.games a bare `/` is Scraplandia, so a guest who signed in from /?game=salvage-rush used to
+ * land in the wrong game (plan 160, Games #506/#507). The server checks `next` (sso.ts safeNext).
+ */
+export function authHref(
+  action: 'login' | 'logout',
+  where: Pick<Location, 'pathname' | 'search'> = location,
+): string {
+  return `/auth/${action}?next=${encodeURIComponent(where.pathname + where.search)}`
+}
+
 export function characterSelect(
   uiRoot: HTMLElement,
   characters: CharacterInfo[],
@@ -67,7 +79,7 @@ export function characterSelect(
       out.addEventListener('click', () => {
         // Server-side sign-out: drops the session cookie, marks the browser a
         // guest for the network's silent sign-in, clears localStorage, reloads.
-        location.href = `/auth/logout?next=${encodeURIComponent(location.pathname)}`
+        location.href = authHref('logout')
       })
       bar.appendChild(out)
       panel.appendChild(bar)
@@ -83,7 +95,7 @@ export function characterSelect(
       btn.className = 'cust-btn char-sso-btn'
       btn.textContent = '🔑 Sign in with OpenVibe'
       btn.addEventListener('click', () => {
-        location.href = '/auth/login'
+        location.href = authHref('login')
       })
       panel.appendChild(btn)
     }
