@@ -23,6 +23,7 @@ const world = (id: string, over: Partial<CreatorWorld> = {}): CreatorWorld => ({
   remixedFrom: null,
   remixes: 0,
   view: '3d',
+  version: 1,
   ...over,
 })
 

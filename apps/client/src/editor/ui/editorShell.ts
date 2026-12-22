@@ -103,10 +103,12 @@ const textureOptions = (): { value: string; label: string }[] => [
 
 /** Build the workspace into `mount` and return every element the app drives. */
 /** `hideTools`: tools a mode cannot use (a creator world has no Paint: its masks would be uploads). */
+/** `versions`: a creator world's dock also gets the Versions tab (ui/versionsPanel.ts). */
 export function buildShell(
   mount: HTMLElement,
   canvas: HTMLCanvasElement,
   hideTools: readonly Tool[] = [],
+  versions = false,
 ): ShellElements {
   const root = el('div', 'workspace', 'workspace')
 
@@ -278,7 +280,8 @@ export function buildShell(
     ['issues', 'Issues'],
     ['history', 'History'],
     ['scene', 'Scene'],
-  ] as const) {
+    ...(versions ? [['versions', 'Versions'] as const] : []),
+  ]) {
     const tab = el('button', 'dock-tab', `dock-tab-${id}`)
     tab.type = 'button'
     tab.dataset['tab'] = id

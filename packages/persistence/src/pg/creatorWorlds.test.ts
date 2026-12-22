@@ -3,7 +3,7 @@ import { sql } from 'openvibe-sdk/db'
 import { openTestDb } from '../testing.js'
 import { openPgStore } from './pgStore.js'
 import { createIdentityRepository } from './platformRepositories.js'
-import { createCreatorWorldStore, mapRevision } from './creatorWorlds.js'
+import { WORLD_VERSIONS_KEPT, createCreatorWorldStore, mapRevision } from './creatorWorlds.js'
 
 const KIM = 'usr_01J0000000000000000000000K'
 const LEE = 'usr_01J0000000000000000000000L'
@@ -165,5 +165,40 @@ describe('creator worlds store', () => {
     expect(await store.members(lees.id)).toEqual([])
     expect((await store.get(zeds.id))?.ownerSubject).toBe(ZED)
     expect((await store.get(lees.id))?.ownerSubject).toBe(LEE)
+  })
+
+  it('keeps the last published versions, exports them with the world and erases them with it', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const identity = createIdentityRepository(db)
+    const world = await store.create({
+      ownerSubject: KIM,
+      ownerName: 'kim',
+      title: 'Moon',
+      summary: '',
+      map: MAP,
+      now: 1,
+    })
+    expect(world.version).toBe(0)
+    expect((await store.update(world.id, { status: 'published' }, 2))?.version).toBe(1)
+    for (let i = 1; i <= WORLD_VERSIONS_KEPT + 2; i++)
+      await store.saveMap(world.id, { ...MAP, spawn: [i, 1, i] }, null, 2 + i)
+    const versions = await store.versions(world.id)
+    expect(versions).toHaveLength(WORLD_VERSIONS_KEPT)
+    expect(versions[0]).toMatchObject({ version: WORLD_VERSIONS_KEPT + 3, title: 'Moon' })
+    expect(versions.at(-1)?.version).toBe(4)
+    // A version that is gone cannot be put back; a kept one becomes the newest.
+    expect(await store.restoreVersion(world.id, 1, 50)).toBeNull()
+    const restored = await store.restoreVersion(world.id, 4, 51)
+    expect(restored?.version).toBe(WORLD_VERSIONS_KEPT + 4)
+    expect((await store.map(world.id))?.map).toMatchObject({ spawn: [3, 1, 3] })
+
+    const exported = (await identity.exportSubject(KIM)).creatorWorlds[0] as { versions: unknown[] }
+    expect(exported.versions).toHaveLength(WORLD_VERSIONS_KEPT)
+    await identity.eraseSubjects([KIM])
+    const left = await db.one<{ n: number }>(
+      sql`SELECT count(*)::int AS n FROM creator_world_versions`,
+    )
+    expect(left.n).toBe(0)
   })
 })
