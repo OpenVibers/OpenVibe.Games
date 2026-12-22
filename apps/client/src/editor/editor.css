@@ -935,6 +935,71 @@ select:disabled {
 .store-status:empty {
   display: none;
 }
+/* The Versions tab (ui/versionsPanel.ts), creator worlds only: kept published versions; the owner puts one back. */
+.versions-list {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+.versions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.versions-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.versions-what small,
+.versions-hint,
+.versions-status {
+  color: var(--dim);
+}
+.versions-hint,
+.versions-status {
+  margin: 2px 0;
+}
+.versions-status:empty {
+  display: none;
+}
+.versions-live {
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  color: var(--accent);
+  font-size: 10px;
+}
+.versions-back {
+  flex: none;
+}
+/* Fingers: the put back button and the dock's tabs are 44 px tall on a touch screen. */
+@media (pointer: coarse) {
+  .versions-back,
+  .dock-tab {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+/* Six dock tabs pass 390 px: the tab row scrolls inside itself, never the page, and the collapse button stays put. */
+.dock-tabs {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.dock-tabs::-webkit-scrollbar {
+  display: none;
+}
+.dock-tab {
+  flex: none;
+}
 .asset-tabs {
   display: flex;
   gap: 4px;
