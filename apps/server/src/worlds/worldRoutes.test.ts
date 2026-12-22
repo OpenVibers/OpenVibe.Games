@@ -154,6 +154,58 @@ describe('/api/worlds', () => {
     expect(list.body.worlds).toEqual([])
   })
 
+  it('keeps each published map as a numbered version anyone can list and only the owner can put back', async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon base' })).body.id)
+    const first: MapFileV2 = { ...emptyMapV2(), spawn: [1, 1, 1] }
+    const second: MapFileV2 = { ...emptyMapV2(), spawn: [2, 1, 2] }
+    // A draft's saves are not versions.
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', first)).status).toBe(200)
+    expect((await call('GET', `/api/worlds/${id}/versions`, 'kim')).body).toEqual({
+      version: 0,
+      versions: [],
+    })
+    expect((await call('GET', `/api/worlds/${id}/versions`, 'lee')).status).toBe(404)
+    // Publishing is version 1, a save while published is 2; publishing the same map again adds none.
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', second)
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    const listed = await call('GET', `/api/worlds/${id}/versions`)
+    expect(listed.body).toMatchObject({
+      version: 2,
+      versions: [
+        { version: 2, title: 'Moon base', live: true },
+        { version: 1, title: 'Moon base', live: false },
+      ],
+    })
+    expect((await call('GET', `/api/worlds/${id}`)).body.version).toBe(2)
+    // Only the owner restores, and only a kept version.
+    const path = `/api/worlds/${id}/versions/1/restore`
+    expect((await call('POST', path)).status).toBe(401)
+    expect((await call('POST', path, 'lee')).status).toBe(404)
+    expect((await call('POST', `/api/worlds/${id}/versions/9/restore`, 'kim')).body.error).toBe(
+      'version_not_found',
+    )
+    expect((await call('DELETE', `/api/worlds/${id}/versions`, 'kim')).status).toBe(405)
+    const applied = calls.applied.length
+    const restored = await call('POST', path, 'kim')
+    expect(restored.status).toBe(200)
+    expect(restored.body).toMatchObject({ version: 3, status: 'published' })
+    // The running world gets it at once, and the put-back map is the newest version.
+    expect(calls.applied.length).toBe(applied + 1)
+    expect((await call('GET', `/api/worlds/${id}/map`)).body.spawn).toEqual([1, 1, 1])
+    const after = (await call('GET', `/api/worlds/${id}/versions`)).body.versions as {
+      version: number
+      live: boolean
+    }[]
+    expect(after.map((v) => [v.version, v.live])).toEqual([
+      [3, true],
+      [2, false],
+      [1, false],
+    ])
+  })
+
   it('builds a world as a team: an invite link adds editors who save its map and scripts; the owner keeps the rest', async () => {
     const { call, store } = await setup(2)
     const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Team base' })).body.id)

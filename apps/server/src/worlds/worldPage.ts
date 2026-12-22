@@ -51,7 +51,7 @@ export function worldPageHtml(world: CreatorWorld, siteUrl: string, shell: Shell
     world.remixes
       ? ` · ${world.remixes.toLocaleString('en-US')} ${world.remixes === 1 ? 'remix' : 'remixes'}`
       : ''
-  }`
+  }${world.version ? ` · version ${world.version}` : ''}`
   const links = [
     { label: 'Creator worlds', href: '/worlds' },
     { label: 'Play Scraplandia', href: '/play' },
