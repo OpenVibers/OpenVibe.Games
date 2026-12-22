@@ -7,6 +7,11 @@
  *
  * When the site has a season (/api/v1/play/season), the games it covers also offer "This season" and "Outside the
  * season": those boards count only the scores tagged with the season, or only the others, so seasons never mix.
+ *
+ * The season's details never hold up a board: the board is read at once and the filter appears when they arrive. A
+ * board asked for with a season (a link with ?season=) keeps that scope even when the details are slow or fail; it is
+ * never swapped for all scores. The words naming the season come from the board's own answer, so a page opened
+ * before the season changed never puts the old season's name over the new season's scores.
  */
 export {}
 
@@ -35,6 +40,10 @@ interface BoardPage {
   pages: number
   total: number
   entries: { rank: number; name: string; score: number; signed_in: boolean }[]
+  /** On a season board: the season the entries were counted for, with its first and last day. */
+  season?: string
+  first?: string
+  last?: string
 }
 
 const gameTabs = document.getElementById('game-tabs') as HTMLElement
@@ -69,6 +78,10 @@ let game = wantedGame
 let board = wantedBoard
 let period: 'all' | 'week' = wantedPeriod
 let seasonInfo: SeasonInfo | null = null
+/** The season details: still being read, read (seasonInfo, null = no season), or the read failed (unknown). */
+let seasonState: 'loading' | 'ready' | 'failed' = 'loading'
+/** The season the board on screen was counted for, from that board's answer; null until it arrives. */
+let shownSeason: { id: string; first: string | undefined; last: string | undefined } | null = null
 let side: '' | 'in' | 'out' = wantedSeason === 'in' || wantedSeason === 'out' ? wantedSeason : ''
 let page = 1
 let loadId = 0
@@ -119,8 +132,15 @@ function setUrl(): void {
   history.replaceState(null, '', `${location.pathname}?${next.toString()}`)
 }
 
+/** Whether the season covers this game: true or false once the details are read, null while they are unknown. */
+function seasonCovers(id: string): boolean | null {
+  return seasonState === 'ready' ? !!seasonInfo?.titles.includes(id) : null
+}
+
 function selectGame(id: string): void {
   game = id
+  // Picking a game the season does not cover leaves the season; while that is unknown the scope is kept.
+  if (seasonCovers(id) === false) side = ''
   const t = currentTitle()
   board = t.boards[0]?.id ?? ''
   page = 1
@@ -165,32 +185,17 @@ function apply(): void {
   const t = currentTitle()
   if (!t) return
   game = t.id
-  const seasonal = !!seasonInfo?.titles.includes(t.id)
-  if (!seasonal) side = ''
-  seasonTabs.hidden = !seasonal
+  // A scope that was asked for stays on screen (with its tabs, so "All scores" is one click away) even when the
+  // season is unknown or does not cover the game; it is never silently replaced by all scores.
+  seasonTabs.hidden = seasonCovers(t.id) !== true && !side
+  seasonTabs.setAttribute('aria-busy', String(seasonState === 'loading'))
   for (const button of seasonTabs.querySelectorAll<HTMLButtonElement>('button[data-season]')) {
     button.setAttribute('aria-pressed', String((button.dataset.season ?? '') === side))
   }
   if (!t.boards.some((b) => b.id === board)) board = t.boards[0]?.id ?? ''
   const def = t.boards.find((b) => b.id === board)
   title.textContent = t.name
-  const boardSummary = t.summary
-    ? period === 'week'
-      ? t.summary
-      : t.summary.replace(/\bweek['’]s\b/i, 'all-time')
-    : '';
-  lede.textContent = boardSummary
-    ? `${boardSummary} ${period === 'week' ? 'This week, from Monday 00:00 UTC.' : 'All time.'}`
-    : period === 'week'
-      ? "This week's board, from Monday 00:00 UTC."
-      : 'The all-time board.'
-  if (seasonInfo && side) {
-    const span = `${day(seasonInfo.first)} to ${day(seasonInfo.last)}`
-    lede.textContent +=
-      side === 'in'
-        ? ` Only scores from the season ${seasonInfo.id}, ${span}.`
-        : ` Only scores from outside the season ${seasonInfo.id} (${span}).`
-  }
+  renderLede(t)
   scoreHeader.textContent = def?.kind === 'sum' ? 'Total' : 'Best'
   playLink.href = t.url || '/play'
   playLink.textContent = `▶ Play ${t.name}`
@@ -213,6 +218,34 @@ function apply(): void {
   }
 }
 
+/**
+ * The intro under the title. A season board is named from the board's own answer (shownSeason), never from the
+ * season details read separately, so the label and the scores always belong to the same season.
+ */
+function renderLede(t: PlayTitle): void {
+  const boardSummary = t.summary
+    ? period === 'week'
+      ? t.summary
+      : t.summary.replace(/\bweek['’]s\b/i, 'all-time')
+    : ''
+  let text = boardSummary
+    ? `${boardSummary} ${period === 'week' ? 'This week, from Monday 00:00 UTC.' : 'All time.'}`
+    : period === 'week'
+      ? "This week's board, from Monday 00:00 UTC."
+      : 'The all-time board.'
+  if (side && shownSeason) {
+    const { id, first, last } = shownSeason
+    const span = first && last ? `${day(first)} to ${day(last)}` : ''
+    text +=
+      side === 'in'
+        ? ` Only scores from the season ${id}${span ? `, ${span}` : ''}.`
+        : ` Only scores from outside the season ${id}${span ? ` (${span})` : ''}.`
+  } else if (side) {
+    text += side === 'in' ? " Only this season's scores." : ' Only scores from outside the season.'
+  }
+  lede.textContent = text
+}
+
 async function load(): Promise<void> {
   const id = ++loadId
   const t = currentTitle()
@@ -223,6 +256,18 @@ async function load(): Promise<void> {
   previous.disabled = page === 1
   next.disabled = true
   pageLabel.textContent = `Page ${page}`
+  if (shownSeason) {
+    shownSeason = null
+    renderLede(t)
+  }
+  if (side && seasonCovers(t.id) === false) {
+    // The season details say there is no season board here: say so, and keep the scope that was asked for.
+    status.className = 'status error'
+    status.textContent = seasonInfo
+      ? `${t.name} has no season board. Choose All scores to see every score.`
+      : 'There is no season right now. Choose All scores to see every score.'
+    return
+  }
   try {
     const queryString = new URLSearchParams({ period, page: String(page) })
     if (side) queryString.set('season', side)
@@ -233,6 +278,13 @@ async function load(): Promise<void> {
     if (!response.ok) throw new Error(`unavailable: ${response.status}`)
     const data = (await response.json()) as BoardPage
     if (id !== loadId) return
+    if (side) {
+      shownSeason =
+        typeof data.season === 'string' && data.season
+          ? { id: data.season, first: data.first, last: data.last }
+          : null
+      renderLede(t)
+    }
     for (const entry of data.entries) {
       const row = document.createElement('tr')
       if (entry.rank <= 3) row.className = `top-${entry.rank}`
@@ -259,7 +311,9 @@ async function load(): Promise<void> {
   } catch {
     if (id !== loadId) return
     status.className = 'status error'
-    status.textContent = 'The leaderboard is unavailable right now. Try again in a minute.'
+    status.textContent = side
+      ? 'The season board is unavailable right now. Try again in a minute.'
+      : 'The leaderboard is unavailable right now. Try again in a minute.'
     pageLabel.textContent = `Page ${page}`
   }
 }
@@ -279,15 +333,23 @@ for (const button of seasonTabs.querySelectorAll<HTMLButtonElement>('button[data
   })
 }
 
-/** The site's season, or null without one (the filter stays hidden; a failed read is no season). */
-async function loadSeason(): Promise<SeasonInfo | null> {
+/**
+ * Reads the site's season on its own, without holding up the board. A failed read is "unknown", not "no season": the
+ * filter stays hidden unless a scope was asked for, and a scope that was asked for is kept.
+ */
+async function loadSeason(): Promise<void> {
   try {
     const response = await fetch('/api/v1/play/season', { headers: { accept: 'application/json' } })
-    if (!response.ok) return null
-    return ((await response.json()) as { season: SeasonInfo | null }).season ?? null
+    if (!response.ok) throw new Error(`unavailable: ${response.status}`)
+    seasonInfo = ((await response.json()) as { season: SeasonInfo | null }).season ?? null
+    seasonState = 'ready'
   } catch {
-    return null
+    seasonState = 'failed'
   }
+  const t = titles.length ? currentTitle() : null
+  if (!t) return // start() draws the tabs once the games are read
+  apply()
+  if (side && seasonCovers(t.id) === false) void load()
 }
 
 previous.addEventListener('click', () => {
@@ -303,12 +365,9 @@ next.addEventListener('click', () => {
 })
 
 async function start(): Promise<void> {
+  void loadSeason()
   try {
-    const [response, season] = await Promise.all([
-      fetch('/api/v1/play/titles', { headers: { accept: 'application/json' } }),
-      loadSeason(),
-    ])
-    seasonInfo = season
+    const response = await fetch('/api/v1/play/titles', { headers: { accept: 'application/json' } })
     if (!response.ok) throw new Error(`unavailable: ${response.status}`)
     titles = ((await response.json()) as { titles: PlayTitle[] }).titles.filter(
       (t) => t.boards.length,

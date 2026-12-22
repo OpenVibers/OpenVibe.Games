@@ -433,7 +433,11 @@ export async function playerAchievements(db: Db, token: string) {
 
 /** A board page in Play's shape (the Leaderboards page draws both the same way). */
 export interface SeasonBoardPage {
+  /** The season the rows were counted for, with its first and last day (UTC, YYYY-MM-DD): the page labels the board
+   * from these, so the label always names the season the entries belong to. */
   season: string
+  first: string
+  last: string
   side: 'in' | 'out'
   period: 'all' | 'week'
   page: number
@@ -443,16 +447,21 @@ export interface SeasonBoardPage {
 }
 
 const SEASON_PAGE = 25
+const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
 
 /**
  * One game's board from the rows recorded here, counting only scores tagged with the season (`in`) or only the others
  * (`out`: before the season, after it, or before tagging existed). Salvage Rush ranks each player's best round,
- * Scraplandia sums their hauls, as their Play boards do. A row's account key is never sent, only its name.
+ * Scraplandia sums their hauls, as their Play boards do. Each player is shown under the latest name they played with
+ * in that game, not the name they had when the counted score was made. A row's account key is never sent, only its name.
+ *
+ * The count and the page's rows are read in one statement, so they come from one snapshot: a score recorded while the
+ * page is read never makes the page count and the rows disagree.
  */
 export async function seasonBoard(
   db: Db,
   game: GameId,
-  season: string,
+  season: Season,
   side: 'in' | 'out',
   period: 'all' | 'week',
   page: number,
@@ -461,31 +470,57 @@ export async function seasonBoard(
   const inside = side === 'in'
   const since = period === 'week' ? weekStartMs(now) : -1
   const offset = (page - 1) * SEASON_PAGE
-  const rows =
+  const id = season.id
+  const board =
     game === 'salvage-rush'
       ? sql`
-        SELECT DISTINCT ON (account_key) account_key, player_name, score, finished_at AS at
+        SELECT DISTINCT ON (account_key) account_key, score, finished_at AS at
         FROM game_round_results
         WHERE game_id = 'salvage-rush' AND finished_at >= ${since}
-          AND ((${inside}::boolean AND season = ${season}) OR (NOT ${inside}::boolean AND season IS DISTINCT FROM ${season}))
+          AND ((${inside}::boolean AND season = ${id}) OR (NOT ${inside}::boolean AND season IS DISTINCT FROM ${id}))
         ORDER BY account_key, score DESC, finished_at ASC`
       : sql`
-        SELECT account_key, (array_agg(player_name ORDER BY finished_at DESC))[1] AS player_name,
-          SUM(score)::bigint AS score, MAX(finished_at) AS at
+        SELECT account_key, SUM(score)::bigint AS score, MAX(finished_at) AS at
         FROM game_hauls
         WHERE finished_at >= ${since}
-          AND ((${inside}::boolean AND season = ${season}) OR (NOT ${inside}::boolean AND season IS DISTINCT FROM ${season}))
+          AND ((${inside}::boolean AND season = ${id}) OR (NOT ${inside}::boolean AND season IS DISTINCT FROM ${id}))
         GROUP BY account_key`
-  const counted = await db.many<{ total: number | string }>(
-    sql`SELECT COUNT(*)::bigint AS total FROM (${rows}) AS board`,
-  )
-  const total = Number(counted[0]?.total) || 0
-  const found = await db.many<{ account_key: string; player_name: string; score: number | string }>(sql`
-    SELECT account_key, player_name, score FROM (${rows}) AS board
-    ORDER BY score DESC, at ASC, account_key ASC LIMIT ${SEASON_PAGE} OFFSET ${offset}
+  const names =
+    game === 'salvage-rush'
+      ? sql`
+        SELECT DISTINCT ON (n.account_key) n.account_key, n.player_name
+        FROM game_round_results n JOIN paged p ON p.account_key = n.account_key
+        WHERE n.game_id = 'salvage-rush'
+        ORDER BY n.account_key, n.finished_at DESC, n.round_id DESC`
+      : sql`
+        SELECT DISTINCT ON (n.account_key) n.account_key, n.player_name
+        FROM game_hauls n JOIN paged p ON p.account_key = n.account_key
+        ORDER BY n.account_key, n.finished_at DESC, n.extraction_id DESC`
+  const rows = await db.many<{
+    total: number | string
+    account_key: string | null
+    player_name: string | null
+    score: number | string | null
+  }>(sql`
+    WITH board AS (${board}),
+    counted AS (SELECT COUNT(*)::bigint AS total FROM board),
+    paged AS (
+      SELECT account_key, score, at FROM board
+      ORDER BY score DESC, at ASC, account_key ASC LIMIT ${SEASON_PAGE} OFFSET ${offset}
+    ),
+    names AS (${names})
+    SELECT c.total, p.account_key, names.player_name, p.score
+    FROM counted c
+    LEFT JOIN paged p ON true
+    LEFT JOIN names ON names.account_key = p.account_key
+    ORDER BY p.score DESC, p.at ASC, p.account_key ASC
   `)
+  const total = Number(rows[0]?.total) || 0
+  const found = rows.filter((row): row is typeof row & { account_key: string } => !!row.account_key)
   return {
-    season,
+    season: id,
+    first: isoDay(season.start),
+    last: isoDay(season.end - 86_400_000),
     side,
     period,
     page,

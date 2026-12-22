@@ -173,6 +173,8 @@ describe('the Games read bridge to Play', () => {
         reads.push([game, side, period, page])
         return {
           season: 'winter-2027',
+          first: '2027-01-04',
+          last: '2027-03-28',
           side,
           period,
           page,

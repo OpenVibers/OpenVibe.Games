@@ -297,26 +297,22 @@ describe('game progression', () => {
       { extraction_id: 'ex-2', world_version: 'digest-v2', season: 'winter-2027' },
     ])
 
-    const inside = await seasonBoard(db, 'salvage-rush', 'winter-2027', 'in', 'all', 1, now)
+    const inside = await seasonBoard(db, 'salvage-rush', season, 'in', 'all', 1, now)
     expect(inside).toMatchObject({ total: 2, pages: 1, side: 'in' })
     expect(inside.entries).toEqual([
       { rank: 1, name: 'Ash', score: 7, signed_in: false },
       { rank: 2, name: 'Kim', score: 4, signed_in: true },
     ])
-    const outside = await seasonBoard(db, 'salvage-rush', 'winter-2027', 'out', 'all', 1, now)
+    const outside = await seasonBoard(db, 'salvage-rush', season, 'out', 'all', 1, now)
     expect(outside.entries).toEqual([
       { rank: 1, name: 'Kim', score: 9, signed_in: true },
       { rank: 2, name: 'Ash', score: 2, signed_in: false },
     ])
-    expect(
-      (await seasonBoard(db, 'scraplandia', 'winter-2027', 'in', 'week', 1, now)).entries,
-    ).toEqual([{ rank: 1, name: 'Kim', score: 42, signed_in: true }])
-    expect((await seasonBoard(db, 'scraplandia', 'winter-2027', 'out', 'all', 1, now)).total).toBe(
-      0,
-    )
-    expect(
-      (await seasonBoard(db, 'salvage-rush', 'winter-2027', 'in', 'all', 2, now)).entries,
-    ).toEqual([])
+    expect((await seasonBoard(db, 'scraplandia', season, 'in', 'week', 1, now)).entries).toEqual([
+      { rank: 1, name: 'Kim', score: 42, signed_in: true },
+    ])
+    expect((await seasonBoard(db, 'scraplandia', season, 'out', 'all', 1, now)).total).toBe(0)
+    expect((await seasonBoard(db, 'salvage-rush', season, 'in', 'all', 2, now)).entries).toEqual([])
 
     // A guest who signs in keeps the tags on their rounds.
     await store.players.upsert({
@@ -347,6 +343,100 @@ describe('game progression', () => {
       { round_id: '0:in-season', world_version: 'digest-v2', season: 'winter-2027' },
       { round_id: 'autumn', world_version: 'digest-v1', season: 'autumn-2026' },
     ])
+  })
+
+  it('season-best-keeps-latest-name: a player renamed after their best is shown with the latest name', async () => {
+    const db = await openTestDb()
+    const now = Date.now()
+    const season = { id: 'winter-2027', start: now - 86_400_000, end: now + 86_400_000 }
+    const tag = { version: 'digest-v2', season: 'winter-2027' }
+    const kim = 'usr_01JABCDEFGHJKMNPQRSTVWXYZ0'
+    await recordRound(
+      db,
+      'salvage-rush',
+      'best',
+      [{ key: kim, name: 'Kim', score: 9, rank: 1 }],
+      now - 60_000,
+      tag,
+    )
+    await recordRound(
+      db,
+      'salvage-rush',
+      'later',
+      [{ key: kim, name: 'Kimberly', score: 3, rank: 1 }],
+      now - 30_000,
+      tag,
+    )
+    expect((await seasonBoard(db, 'salvage-rush', season, 'in', 'all', 1, now)).entries).toEqual([
+      { rank: 1, name: 'Kimberly', score: 9, signed_in: true },
+    ])
+    // The rename can happen outside the board's scope too: the latest name is still the one shown.
+    await recordRound(
+      db,
+      'salvage-rush',
+      'after',
+      [{ key: kim, name: 'Kit', score: 1, rank: 1 }],
+      now - 10_000,
+    )
+    expect((await seasonBoard(db, 'salvage-rush', season, 'in', 'all', 1, now)).entries).toEqual([
+      { rank: 1, name: 'Kit', score: 9, signed_in: true },
+    ])
+    await recordHaul(db, kim, 'ex-1', 'Kim', 30, now - 60_000, tag)
+    await recordHaul(db, kim, 'ex-2', 'Kimberly', 5, now - 30_000)
+    expect((await seasonBoard(db, 'scraplandia', season, 'in', 'all', 1, now)).entries).toEqual([
+      { rank: 1, name: 'Kimberly', score: 30, signed_in: true },
+    ])
+  })
+
+  it('season-page-count-and-rows-share-snapshot: a score recorded during the read never splits count and rows', async () => {
+    const db = await openTestDb()
+    const now = Date.now()
+    const season = { id: 'winter-2027', start: now - 86_400_000, end: now + 86_400_000 }
+    const tag = { version: 'digest-v2', season: 'winter-2027' }
+    const key = (i: number) => `usr_01JABCDEFGHJKMNPQRSTV${String(i).padStart(5, '0')}`
+    await recordRound(
+      db,
+      'salvage-rush',
+      'full-page',
+      Array.from({ length: 25 }, (_, i) => ({
+        key: key(i),
+        name: `P${i}`,
+        score: 100 - i,
+        rank: i + 1,
+      })),
+      now - 60_000,
+      tag,
+    )
+    // Another round finishes right after the board's first statement, as a concurrent write would.
+    let raced = false
+    const racing = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== 'many') return Reflect.get(target, prop, receiver)
+        return async (...args: Parameters<Db['many']>) => {
+          const result = await target.many(...args)
+          if (!raced) {
+            raced = true
+            await recordRound(
+              target,
+              'salvage-rush',
+              'late',
+              [{ key: key(25), name: 'Late', score: 500, rank: 1 }],
+              now - 1_000,
+              tag,
+            )
+          }
+          return result
+        }
+      },
+    }) as Db
+    const second = await seasonBoard(racing, 'salvage-rush', season, 'in', 'all', 2, now)
+    expect(raced).toBe(true)
+    expect(second.pages).toBe(Math.max(1, Math.ceil(second.total / 25)))
+    expect(second.entries.length).toBe(Math.max(0, Math.min(25, second.total - 25)))
+    // The next read sees the late round on both sides.
+    const after = await seasonBoard(db, 'salvage-rush', season, 'in', 'all', 2, now)
+    expect(after).toMatchObject({ total: 26, pages: 2 })
+    expect(after.entries).toEqual([{ rank: 26, name: 'P24', score: 76, signed_in: true }])
   })
 
   it('reads GAMES_SEASON strictly and places a moment inside or outside it', () => {

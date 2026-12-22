@@ -14,7 +14,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with `GAMES_SEASON=<id>,<first day>,<day after the last>` and is off by default. With one set, `/leaderboards`
   shows "All scores", "This season" and "Outside the season" for those two games; the season boards are read from
   the tagged rows here (`GET /api/v1/play/titles/:title/boards/:board?season=in|out`, `GET /api/v1/play/season`),
-  so a season's board never mixes in older scores. `progression.test.ts`, `playRoutes.test.ts`,
+  so a season's board never mixes in older scores. The season's details never hold up a board, a `?season=` link
+  keeps its scope when they are slow or fail, a season board is named from its own answer, players show under their
+  latest name, and a page's count and rows come from one read. `progression.test.ts`, `playRoutes.test.ts`,
   `leaderboards.test.ts`.
 
 - **Two official example creator worlds** (plan §4 Games: "creator worlds (none published yet)"; review next step 3): **Beacon Hill**, a sculpted hill with a beacon, a flagstone path, benches, a campfire and three zones, and **The Workshop**, a walled yard with a shed you can walk into, workbenches, crates, props, resource nodes and lamps. They are ordinary v2 map documents (`apps/server/src/worlds/exampleWorlds.ts`) that staff can open in `/editor`, published for the official OpenVibe account by `apps/server/src/worlds/seedExampleWorlds.ts` (`pnpm --filter @openvibe/server exec tsx scripts/seedExampleWorlds.ts`, idempotent, `--revise` updates a changed map) so `/worlds` and the home's creator-worlds section have real entries. A person's world is never touched. `exampleWorlds.test.ts`, `seedExampleWorlds.test.ts`.

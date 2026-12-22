@@ -1006,7 +1006,7 @@ async function main(): Promise<void> {
     log: log.child({ system: 'play-pages' }),
     season: config.season,
     seasonBoard: (game, side, period, page) =>
-      seasonBoard(db, game, config.season!.id, side, period, page, Date.now()),
+      seasonBoard(db, game, config.season!, side, period, page, Date.now()),
   })
   const ticketStore = createWsTicketStore({ valkey })
   // One trusted-proxy-aware address resolution for the upgrade limit, the
