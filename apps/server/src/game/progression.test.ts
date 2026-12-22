@@ -11,7 +11,9 @@ import {
   recordHaul,
   recordJoined,
   recordRound,
+  seasonBoard,
 } from './progression.js'
+import { parseSeason, seasonAt } from './season.js'
 
 // The boards are OpenVibe.Play's (platform/playBoards.ts); these read what the local tables recorded for it.
 const bestScores = async (db: Db, game: string) =>
@@ -226,5 +228,143 @@ describe('game progression', () => {
     )
     expect(unlocked?.map((a) => a.id).sort()).toEqual(['first-contract', 'journeyman'])
     expect(committed.length).toBeGreaterThan(0)
+  })
+
+  it('tags rounds and hauls with the world version and season, and boards never mix seasons', async () => {
+    const store = await openTestStore()
+    const db = store.db
+    const now = Date.now()
+    const season = { id: 'winter-2027', start: now - 60_000, end: now + 86_400_000 }
+    const writer = new GameProgressWriter(
+      db,
+      (error) => {
+        throw error
+      },
+      undefined,
+      season,
+    )
+    const kim = 'usr_01JABCDEFGHJKMNPQRSTVWXYZ0'
+    const guest = 'guest-season-key'
+    writer.submit(
+      '0:in-season',
+      [
+        { key: kim, name: 'Kim', score: 4, rank: 2 },
+        { key: guest, name: 'Ash', score: 7, rank: 1 },
+      ],
+      'digest-v2',
+    )
+    writer.submitHaul('ex-1', kim, 'Kim', 30, 'digest-v2')
+    writer.submitHaul('ex-2', kim, 'Kim', 12, 'digest-v2')
+    await writer.stop()
+    // Before the season (and before tagging): Kim's best round and a haul, kept apart from the season's.
+    await recordRound(
+      db,
+      'salvage-rush',
+      'old',
+      [{ key: kim, name: 'Kim', score: 9, rank: 1 }],
+      now - 3_600_000,
+    )
+    await recordRound(
+      db,
+      'salvage-rush',
+      'autumn',
+      [{ key: guest, name: 'Ash', score: 2, rank: 1 }],
+      now - 7_200_000,
+      {
+        version: 'digest-v1',
+        season: 'autumn-2026',
+      },
+    )
+
+    const tags = await db.many<{
+      round_id: string
+      world_version: string | null
+      season: string | null
+    }>(
+      sql`SELECT DISTINCT round_id, world_version, season FROM game_round_results ORDER BY round_id`,
+    )
+    expect(tags).toEqual([
+      { round_id: '0:in-season', world_version: 'digest-v2', season: 'winter-2027' },
+      { round_id: 'autumn', world_version: 'digest-v1', season: 'autumn-2026' },
+      { round_id: 'old', world_version: null, season: null },
+    ])
+    expect(
+      await db.many(
+        sql`SELECT extraction_id, world_version, season FROM game_hauls ORDER BY extraction_id`,
+      ),
+    ).toEqual([
+      { extraction_id: 'ex-1', world_version: 'digest-v2', season: 'winter-2027' },
+      { extraction_id: 'ex-2', world_version: 'digest-v2', season: 'winter-2027' },
+    ])
+
+    const inside = await seasonBoard(db, 'salvage-rush', 'winter-2027', 'in', 'all', 1, now)
+    expect(inside).toMatchObject({ total: 2, pages: 1, side: 'in' })
+    expect(inside.entries).toEqual([
+      { rank: 1, name: 'Ash', score: 7, signed_in: false },
+      { rank: 2, name: 'Kim', score: 4, signed_in: true },
+    ])
+    const outside = await seasonBoard(db, 'salvage-rush', 'winter-2027', 'out', 'all', 1, now)
+    expect(outside.entries).toEqual([
+      { rank: 1, name: 'Kim', score: 9, signed_in: true },
+      { rank: 2, name: 'Ash', score: 2, signed_in: false },
+    ])
+    expect(
+      (await seasonBoard(db, 'scraplandia', 'winter-2027', 'in', 'week', 1, now)).entries,
+    ).toEqual([{ rank: 1, name: 'Kim', score: 42, signed_in: true }])
+    expect((await seasonBoard(db, 'scraplandia', 'winter-2027', 'out', 'all', 1, now)).total).toBe(
+      0,
+    )
+    expect(
+      (await seasonBoard(db, 'salvage-rush', 'winter-2027', 'in', 'all', 2, now)).entries,
+    ).toEqual([])
+
+    // A guest who signs in keeps the tags on their rounds.
+    await store.players.upsert({
+      id: 'season-guest-character',
+      token: guest,
+      name: 'Ash',
+      pos: [0, 1, 0],
+      yaw: 0,
+      inventory: { size: 24, hotbar: 6, slots: [] },
+      skills: {},
+      friends: [],
+      appearance: null,
+      charSlot: 0,
+      armor: null,
+      reputation: {},
+      unlocks: [],
+      activeJob: null,
+      stats: null,
+      updatedAt: 1,
+    })
+    const ash = 'usr_01JABCDEFGHJKMNPQRSTVWXYZ1'
+    await store.identity.adoptGuestCharacter(guest, ash, now)
+    expect(
+      await db.many(
+        sql`SELECT round_id, world_version, season FROM game_round_results WHERE account_key = ${ash} ORDER BY round_id`,
+      ),
+    ).toEqual([
+      { round_id: '0:in-season', world_version: 'digest-v2', season: 'winter-2027' },
+      { round_id: 'autumn', world_version: 'digest-v1', season: 'autumn-2026' },
+    ])
+  })
+
+  it('reads GAMES_SEASON strictly and places a moment inside or outside it', () => {
+    expect(parseSeason(undefined)).toBeNull()
+    expect(parseSeason(' ')).toBeNull()
+    const season = parseSeason('winter-2027, 2027-01-04, 2027-03-29')!
+    expect(season).toEqual({
+      id: 'winter-2027',
+      start: Date.UTC(2027, 0, 4),
+      end: Date.UTC(2027, 2, 29),
+    })
+    expect(seasonAt(season, Date.UTC(2027, 0, 4))).toBe('winter-2027')
+    expect(seasonAt(season, Date.UTC(2027, 2, 29) - 1)).toBe('winter-2027')
+    expect(seasonAt(season, Date.UTC(2027, 2, 29))).toBeNull()
+    expect(seasonAt(null, Date.UTC(2027, 1, 1))).toBeNull()
+    expect(() => parseSeason('Winter,2027-01-04,2027-03-29')).toThrow()
+    expect(() => parseSeason('winter,2027-02-30,2027-03-29')).toThrow()
+    expect(() => parseSeason('winter,2027-03-29,2027-01-04')).toThrow()
+    expect(() => parseSeason('winter,2027-01-04')).toThrow()
   })
 })

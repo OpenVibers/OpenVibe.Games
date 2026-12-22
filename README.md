@@ -257,6 +257,7 @@ Platform environment (all optional; service calls need `OV_OAUTH_CLIENT_SECRET`)
 | `GAMES_INVENTORY_URL`              | Inventory base (default `https://inventory.openvibe.network`; production can use loopback) |
 | `GAMES_ITEMS`                      | `on` (default) or `off`; off also when the OAuth client secret is unset                    |
 | `GAMES_PLAY_URL`                   | OpenVibe.Play base (e.g. `http://127.0.0.1:5040`); unset = scores and unlocks stay local   |
+| `GAMES_SEASON`                     | `<id>,<first day>,<day after the last>` (UTC); unset (default) = no season tags, no filter |
 | `MEDIA_NAMESPACE`                  | Media tenant for the copies (default `games`)                                              |
 | `WORLD_SAVED_EVENT_MINUTES`        | Checkpoint event interval (default 15)                                                     |
 | `GAMES_CREATOR_WORLDS_MAX`         | Creator worlds running at once (default 2; 0 stops new ones starting)                      |

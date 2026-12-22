@@ -3,6 +3,7 @@ import { surfMap } from '@openvibe/content'
 import { MIGRATIONS_DIR } from '@openvibe/persistence'
 import { SIM_TICK_RATE, SURF_SNAPSHOT_EVERY, SURF_TICK_RATE } from '@openvibe/shared'
 import { parseProxyTrust, type ProxyTrust } from './net/clientAddress.js'
+import { parseSeason, type Season } from './game/season.js'
 
 export interface DbConfig {
   /** Pooled PostgreSQL URL (through PgBouncer); null in development, where an embedded PGlite is used. */
@@ -36,6 +37,8 @@ export interface ServerConfig {
    * after its place. A missing file is an empty map, not a 404, so the client never reports a failed map request.
    */
   secondaryMapPath: string
+  /** GAMES_SEASON (game/season.ts): scores are tagged with it and the boards can show it; null = no season. */
+  season: Season | null
   /**
    * TRUST_PROXY: which proxies may set the client-address headers. null = none
    * (the TCP peer is the client). 'all' = the server is only reachable through
@@ -241,6 +244,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
     staticDir: env.STATIC_DIR ?? null,
     mapPath,
     secondaryMapPath,
+    season: parseSeason(env.GAMES_SEASON),
     trustProxy: parseProxyTrust(env.TRUST_PROXY),
     /** openvibe.network auth endpoint; when set, editor tokens validate there. */
     networkAuthUrl:

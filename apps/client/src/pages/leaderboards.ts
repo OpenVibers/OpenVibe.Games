@@ -4,6 +4,9 @@
  * The data is Play's, read through this site's own route (/api/v1/play/titles/…); the page
  * never reads Play's tables. The query string carries the game, board and period so a link
  * opens the same board, and the old /leaderboard.html?game=… links keep working.
+ *
+ * When the site has a season (/api/v1/play/season), the games it covers also offer "This season" and "Outside the
+ * season": those boards count only the scores tagged with the season, or only the others, so seasons never mix.
  */
 export {}
 
@@ -37,6 +40,7 @@ interface BoardPage {
 const gameTabs = document.getElementById('game-tabs') as HTMLElement
 const boardTabs = document.getElementById('board-tabs') as HTMLElement
 const periodTabs = document.getElementById('period-tabs') as HTMLElement
+const seasonTabs = document.getElementById('season-tabs') as HTMLElement
 const status = document.getElementById('status') as HTMLElement
 const entries = document.getElementById('entries') as HTMLElement
 const pageLabel = document.getElementById('page') as HTMLElement
@@ -51,11 +55,21 @@ const query = new URLSearchParams(location.search)
 const wantedGame = query.get('game') ?? ''
 const wantedBoard = query.get('board') ?? ''
 const wantedPeriod: 'all' | 'week' = query.get('period') === 'week' ? 'week' : 'all'
+const wantedSeason = query.get('season')
+
+interface SeasonInfo {
+  id: string
+  first: string
+  last: string
+  titles: string[]
+}
 
 let titles: PlayTitle[] = []
 let game = wantedGame
 let board = wantedBoard
 let period: 'all' | 'week' = wantedPeriod
+let seasonInfo: SeasonInfo | null = null
+let side: '' | 'in' | 'out' = wantedSeason === 'in' || wantedSeason === 'out' ? wantedSeason : ''
 let page = 1
 let loadId = 0
 
@@ -101,6 +115,7 @@ function setUrl(): void {
   next.set('game', game)
   if (board) next.set('board', board)
   if (period === 'week') next.set('period', 'week')
+  if (side) next.set('season', side)
   history.replaceState(null, '', `${location.pathname}?${next.toString()}`)
 }
 
@@ -130,10 +145,32 @@ function selectPeriod(nextPeriod: 'all' | 'week'): void {
   void load()
 }
 
+function selectSeason(nextSide: '' | 'in' | 'out'): void {
+  side = nextSide
+  page = 1
+  apply()
+  setUrl()
+  void load()
+}
+
+const day = (iso: string): string =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+
 function apply(): void {
   const t = currentTitle()
   if (!t) return
   game = t.id
+  const seasonal = !!seasonInfo?.titles.includes(t.id)
+  if (!seasonal) side = ''
+  seasonTabs.hidden = !seasonal
+  for (const button of seasonTabs.querySelectorAll<HTMLButtonElement>('button[data-season]')) {
+    button.setAttribute('aria-pressed', String((button.dataset.season ?? '') === side))
+  }
   if (!t.boards.some((b) => b.id === board)) board = t.boards[0]?.id ?? ''
   const def = t.boards.find((b) => b.id === board)
   title.textContent = t.name
@@ -147,6 +184,13 @@ function apply(): void {
     : period === 'week'
       ? "This week's board, from Monday 00:00 UTC."
       : 'The all-time board.'
+  if (seasonInfo && side) {
+    const span = `${day(seasonInfo.first)} to ${day(seasonInfo.last)}`
+    lede.textContent +=
+      side === 'in'
+        ? ` Only scores from the season ${seasonInfo.id}, ${span}.`
+        : ` Only scores from outside the season ${seasonInfo.id} (${span}).`
+  }
   scoreHeader.textContent = def?.kind === 'sum' ? 'Total' : 'Best'
   playLink.href = t.url || '/play'
   playLink.textContent = `▶ Play ${t.name}`
@@ -181,6 +225,7 @@ async function load(): Promise<void> {
   pageLabel.textContent = `Page ${page}`
   try {
     const queryString = new URLSearchParams({ period, page: String(page) })
+    if (side) queryString.set('season', side)
     const response = await fetch(
       `/api/v1/play/titles/${encodeURIComponent(t.id)}/boards/${encodeURIComponent(board)}?${queryString}`,
       { headers: { accept: 'application/json' } },
@@ -203,9 +248,11 @@ async function load(): Promise<void> {
     }
     status.textContent = data.entries.length
       ? ''
-      : period === 'week'
-        ? 'Nobody has scored this week yet. Play a round and take first place.'
-        : 'Nobody has scored yet. Play a round and take first place.'
+      : side
+        ? 'No scores here yet. Play a round and take first place.'
+        : period === 'week'
+          ? 'Nobody has scored this week yet. Play a round and take first place.'
+          : 'Nobody has scored yet. Play a round and take first place.'
     pageLabel.textContent = `Page ${page} of ${data.pages}`
     previous.disabled = page <= 1
     next.disabled = page >= data.pages
@@ -224,6 +271,25 @@ for (const button of periodTabs.querySelectorAll<HTMLButtonElement>('button[data
   })
 }
 
+for (const button of seasonTabs.querySelectorAll<HTMLButtonElement>('button[data-season]')) {
+  button.addEventListener('click', () => {
+    const chosen =
+      button.dataset.season === 'in' ? 'in' : button.dataset.season === 'out' ? 'out' : ''
+    if (chosen !== side) selectSeason(chosen)
+  })
+}
+
+/** The site's season, or null without one (the filter stays hidden; a failed read is no season). */
+async function loadSeason(): Promise<SeasonInfo | null> {
+  try {
+    const response = await fetch('/api/v1/play/season', { headers: { accept: 'application/json' } })
+    if (!response.ok) return null
+    return ((await response.json()) as { season: SeasonInfo | null }).season ?? null
+  } catch {
+    return null
+  }
+}
+
 previous.addEventListener('click', () => {
   if (page > 1) {
     page--
@@ -238,7 +304,11 @@ next.addEventListener('click', () => {
 
 async function start(): Promise<void> {
   try {
-    const response = await fetch('/api/v1/play/titles', { headers: { accept: 'application/json' } })
+    const [response, season] = await Promise.all([
+      fetch('/api/v1/play/titles', { headers: { accept: 'application/json' } }),
+      loadSeason(),
+    ])
+    seasonInfo = season
     if (!response.ok) throw new Error(`unavailable: ${response.status}`)
     titles = ((await response.json()) as { titles: PlayTitle[] }).titles.filter(
       (t) => t.boards.length,

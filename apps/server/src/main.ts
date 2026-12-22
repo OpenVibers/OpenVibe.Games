@@ -84,7 +84,12 @@ import {
 } from './platform/revocationEvents.js'
 import { createStaffAuthorizer } from './platform/staffAuth.js'
 import { createWsTicketStore } from './net/wsTicket.js'
-import { GameProgressWriter, playerBestScore, type Milestone } from './game/progression.js'
+import {
+  GameProgressWriter,
+  playerBestScore,
+  seasonBoard,
+  type Milestone,
+} from './game/progression.js'
 import { handleResultPage } from './net/resultPage.js'
 import type { RoundResult } from './game/salvageRush.js'
 import { handleGameRead } from './net/gameRoutes.js'
@@ -176,6 +181,7 @@ async function main(): Promise<void> {
     db,
     (error) => log.warn('game progression write failed', { error: String(error) }),
     settleRewards,
+    config.season,
   )
   const builtInModIds = new Set(
     (SCRAPLANDIA_PACK.mods ?? []).map((raw) => ScriptModSchema.parse(raw).id),
@@ -413,7 +419,7 @@ async function main(): Promise<void> {
         ? {
             playerJoined: (key: string) => progressWriter.submitJoined(key),
             haulExtracted: (key: string, extractionId: string, name: string, score: number) =>
-              progressWriter.submitHaul(extractionId, key, name, score),
+              progressWriter.submitHaul(extractionId, key, name, score, world.content.digest),
             milestone: (key: string, milestone: Milestone) =>
               progressWriter.submitMilestone(key, milestone),
           }
@@ -421,7 +427,7 @@ async function main(): Promise<void> {
       ...(config.placeId === 'salvage-rush'
         ? {
             roundFinished: (roundId: string, results: RoundResult[]) => {
-              progressWriter.submit(`0:${roundId}`, results)
+              progressWriter.submit(`0:${roundId}`, results, world.content.digest)
             },
             bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
           }
@@ -487,7 +493,7 @@ async function main(): Promise<void> {
             ? {
                 playerJoined: (key: string) => progressWriter.submitJoined(key),
                 haulExtracted: (key: string, extractionId: string, name: string, score: number) =>
-                  progressWriter.submitHaul(extractionId, key, name, score),
+                  progressWriter.submitHaul(extractionId, key, name, score, roomWorld.content.digest),
                 milestone: (key: string, milestone: Milestone) =>
                   progressWriter.submitMilestone(key, milestone),
               }
@@ -495,7 +501,7 @@ async function main(): Promise<void> {
           ...(config.placeId === 'salvage-rush'
             ? {
                 roundFinished: (roundId: string, results: RoundResult[]) => {
-                  progressWriter.submit(`${slot}:${roundId}`, results)
+                  progressWriter.submit(`${slot}:${roundId}`, results, roomWorld.content.digest)
                 },
                 bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
               }
@@ -596,13 +602,13 @@ async function main(): Promise<void> {
           ? {
               playerJoined: (key: string) => progressWriter.submitJoined(key),
               haulExtracted: (key: string, extractionId: string, name: string, score: number) =>
-                progressWriter.submitHaul(extractionId, key, name, score),
+                progressWriter.submitHaul(extractionId, key, name, score, roomWorld.content.digest),
               milestone: (key: string, milestone: Milestone) =>
                 progressWriter.submitMilestone(key, milestone),
             }
           : {
               roundFinished: (roundId: string, results: RoundResult[]) =>
-                progressWriter.submit(`${slot}:${roundId}`, results),
+                progressWriter.submit(`${slot}:${roundId}`, results, roomWorld.content.digest),
               bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
             }),
       },
@@ -998,6 +1004,9 @@ async function main(): Promise<void> {
     limits: actorLimits,
     address: (request) => resolveClientAddress(request, config.trustProxy),
     log: log.child({ system: 'play-pages' }),
+    season: config.season,
+    seasonBoard: (game, side, period, page) =>
+      seasonBoard(db, game, config.season!.id, side, period, page, Date.now()),
   })
   const ticketStore = createWsTicketStore({ valkey })
   // One trusted-proxy-aware address resolution for the upgrade limit, the

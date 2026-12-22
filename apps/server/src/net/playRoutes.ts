@@ -8,6 +8,10 @@
  *   GET /api/v1/play/titles                                     every game, its achievements and boards
  *   GET /api/v1/play/titles/:title/boards/:board?period=&page=  one board, this week or all time
  *   GET /api/v1/play/achievements                               the signed-in person's unlocks
+ *   GET /api/v1/play/season                                     the season (GAMES_SEASON) and its games, or null
+ *
+ * A board read with `season=in` or `season=out` is answered from the rounds and hauls recorded here, which carry the
+ * season they finished in (Play's boards do not know seasons): only the season's scores, or only the others.
  *
  * Titles and boards are public and cached briefly. The person's unlocks forward the ovg_sso
  * session (or a bearer token) to Play's /api/v1/me/achievements; no player id is ever put in a
@@ -16,6 +20,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { GamesActorLimits } from './actorLimits.js'
 import { SESSION_COOKIE, parseCookies } from './sso.js'
+import type { GameId, SeasonBoardPage } from '../game/progression.js'
+import type { Season } from '../game/season.js'
 
 const TITLE_RE = /^[a-z0-9][a-z0-9-]{1,39}$/
 const BOARD_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
@@ -34,7 +40,24 @@ export interface PlayProxyOptions {
   fetchImpl?: typeof fetch
   now?: () => number
   log?: { warn(message: string, meta?: Record<string, unknown>): void }
+  /** GAMES_SEASON; null or absent = no season, and a season board read is a 404. */
+  season?: Season | null
+  /** Reads a board from the local tagged rows (progression.ts seasonBoard). */
+  seasonBoard?: (
+    game: GameId,
+    side: 'in' | 'out',
+    period: 'all' | 'week',
+    page: number,
+  ) => Promise<SeasonBoardPage>
 }
+
+/** The Play boards a season filter can be read for, from the rows Games records itself. */
+const SEASON_BOARDS: Record<string, { game: GameId; board: string }> = {
+  'salvage-rush': { game: 'salvage-rush', board: 'best' },
+  scraplandia: { game: 'scraplandia', board: 'haul' },
+}
+
+const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
 
 interface Cached {
   at: number
@@ -97,6 +120,21 @@ export function createPlayProxy(
     const titles = url.pathname === '/api/v1/play/titles'
     const achievements = url.pathname === '/api/v1/play/achievements'
     const board = /^\/api\/v1\/play\/titles\/([^/]+)\/boards\/([^/]+)$/.exec(url.pathname)
+    if (url.pathname === '/api/v1/play/season') {
+      const season = opts.season && opts.seasonBoard ? opts.season : null
+      const body = season
+        ? {
+            season: {
+              id: season.id,
+              first: isoDay(season.start),
+              last: isoDay(season.end - 86_400_000),
+              titles: Object.keys(SEASON_BOARDS),
+            },
+          }
+        : { season: null }
+      sendJson(res, 200, JSON.stringify(body), 'public, max-age=60', req)
+      return true
+    }
     if (!titles && !achievements && !board) return false
 
     const fail = (status: number, error: string, detail?: string): void => {
@@ -155,7 +193,9 @@ export function createPlayProxy(
           if (!TITLE_RE.test(title) || !BOARD_RE.test(boardId)) return fail(404, 'unknown_board')
           const period = url.searchParams.get('period') ?? 'all'
           const page = Number(url.searchParams.get('page') ?? '1')
+          const side = url.searchParams.get('season')
           if (
+            (side !== null && side !== 'in' && side !== 'out') ||
             (period !== 'all' && period !== 'week') ||
             !Number.isSafeInteger(page) ||
             page < 1 ||
@@ -163,9 +203,28 @@ export function createPlayProxy(
           ) {
             return fail(400, 'invalid_query')
           }
-          const key = `${title}\u0000${boardId}\u0000${period}\u0000${page}`
+          const key = `${title}\u0000${boardId}\u0000${period}\u0000${page}\u0000${side ?? ''}`
           const hit = boardCache.get(key)
+          if (side) {
+            const local = SEASON_BOARDS[title]
+            if (!opts.season || !opts.seasonBoard || local?.board !== boardId)
+              return fail(404, 'no_season_board')
+          }
           if (cacheGet(res, req, hit && now() - hit.at < BOARD_CACHE_MS ? hit : null)) return
+          if (side) {
+            const read = await opts.seasonBoard!(
+              SEASON_BOARDS[title]!.game,
+              side === 'in' ? 'in' : 'out',
+              period === 'week' ? 'week' : 'all',
+              page,
+            )
+            const body = JSON.stringify(read)
+            boardCache.delete(key)
+            boardCache.set(key, { at: now(), body })
+            if (boardCache.size > CACHE_MAX)
+              boardCache.delete(boardCache.keys().next().value as string)
+            return sendJson(res, 200, body, 'public, max-age=15, stale-while-revalidate=60', req)
+          }
           const query = new URLSearchParams({ period, page: String(page) })
           const r = await playGet(
             `/api/v1/titles/${encodeURIComponent(title)}/boards/${encodeURIComponent(boardId)}?${query}`,

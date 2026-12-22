@@ -3,6 +3,7 @@ import { accountKey } from '@openvibe/persistence'
 import { SCRAPLANDIA_PACK } from '@openvibe/content'
 import { SALVAGE_RUSH_PACK } from '@openvibe/content/salvage-rush'
 import type { RoundResult } from './salvageRush.js'
+import { seasonAt, type Season } from './season.js'
 
 export const GAMES = ['scraplandia', 'salvage-rush'] as const
 export type GameId = (typeof GAMES)[number]
@@ -193,6 +194,13 @@ export async function playerBestRank(
   return (Number(rows[0]?.better) || 0) + 1
 }
 
+/** What a recorded score was played on: the world's version (content digest) and its season, null when unknown. */
+export interface ScoreTag {
+  version: string | null
+  season: string | null
+}
+const UNTAGGED: ScoreTag = { version: null, season: null }
+
 /** The only writer for scores; called by the server's completed-round hook. */
 export async function recordRound(
   db: Db,
@@ -200,13 +208,14 @@ export async function recordRound(
   roundId: string,
   results: readonly RoundResult[],
   now: number,
+  tag: ScoreTag = UNTAGGED,
 ): Promise<void> {
   await db.tx(async () => {
     for (const result of results) {
       const key = accountKey(result.key)
       await db.exec(sql`
-        INSERT INTO game_round_results (game_id, round_id, account_key, player_name, score, rank, finished_at)
-        VALUES (${game}, ${roundId}, ${key}, ${result.name}, ${result.score}, ${result.rank}, ${now})
+        INSERT INTO game_round_results (game_id, round_id, account_key, player_name, score, rank, finished_at, world_version, season)
+        VALUES (${game}, ${roundId}, ${key}, ${result.name}, ${result.score}, ${result.rank}, ${now}, ${tag.version}, ${tag.season})
         ON CONFLICT (game_id, round_id, account_key) DO NOTHING
       `)
       await db.exec(sql`
@@ -235,13 +244,14 @@ export async function recordHaul(
   name: string,
   score: number,
   now: number,
+  tag: ScoreTag = UNTAGGED,
 ): Promise<void> {
   if (score <= 0) return
   await db.tx(async () => {
     const account = accountKey(key)
     await db.exec(sql`
-      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at)
-      VALUES (${account}, ${extractionId}, ${name}, ${score}, ${now})
+      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at, world_version, season)
+      VALUES (${account}, ${extractionId}, ${name}, ${score}, ${now}, ${tag.version}, ${tag.season})
       ON CONFLICT (account_key, extraction_id) DO NOTHING
     `)
     const weekStart = weekStartMs(now)
@@ -262,11 +272,21 @@ export async function recordHaul(
 
 /** Write-behind for completed rounds. Failed writes stay queued for retry and shutdown drain. */
 export class GameProgressWriter {
-  private readonly pending = new Map<string, { results: RoundResult[]; finishedAt: number }>()
+  private readonly pending = new Map<
+    string,
+    { results: RoundResult[]; finishedAt: number; tag: ScoreTag }
+  >()
   private readonly joined = new Map<string, number>()
   private readonly hauls = new Map<
     string,
-    { key: string; name: string; score: number; extractionId: string; finishedAt: number }
+    {
+      key: string
+      name: string
+      score: number
+      extractionId: string
+      finishedAt: number
+      tag: ScoreTag
+    }
   >()
   /** Achievement unlocks from milestones, one entry per account and achievement. */
   private readonly unlocks = new Map<string, { key: string; achievement: string; at: number }>()
@@ -277,13 +297,21 @@ export class GameProgressWriter {
     private readonly db: Db,
     private readonly onError: (error: unknown) => void,
     private readonly afterCommit?: (subject: string) => void,
+    /** GAMES_SEASON: the season a score is tagged with when it finishes inside it. */
+    private readonly season: Season | null = null,
   ) {
     this.timer = setInterval(() => void this.flush().catch(onError), 2000)
     this.timer.unref()
   }
 
-  submit(roundId: string, results: RoundResult[]): void {
-    this.pending.set(roundId, { results, finishedAt: Date.now() })
+  private tag(version: string | null, at: number): ScoreTag {
+    return { version, season: seasonAt(this.season, at) }
+  }
+
+  /** A finished round; `version` is the world version it was played on. */
+  submit(roundId: string, results: RoundResult[], version: string | null = null): void {
+    const finishedAt = Date.now()
+    this.pending.set(roundId, { results, finishedAt, tag: this.tag(version, finishedAt) })
     void this.flush().catch(this.onError)
   }
 
@@ -292,14 +320,22 @@ export class GameProgressWriter {
     void this.flush().catch(this.onError)
   }
 
-  submitHaul(extractionId: string, key: string, name: string, score: number): void {
+  submitHaul(
+    extractionId: string,
+    key: string,
+    name: string,
+    score: number,
+    version: string | null = null,
+  ): void {
     if (score <= 0) return
+    const finishedAt = Date.now()
     this.hauls.set(`${accountKey(key)}\u0000${extractionId}`, {
       key,
       name,
       score,
       extractionId,
-      finishedAt: Date.now(),
+      finishedAt,
+      tag: this.tag(version, finishedAt),
     })
     void this.flush().catch(this.onError)
   }
@@ -325,7 +361,14 @@ export class GameProgressWriter {
         this.unlocks.size > 0
       ) {
         for (const [roundId, entry] of this.pending) {
-          await recordRound(this.db, 'salvage-rush', roundId, entry.results, entry.finishedAt)
+          await recordRound(
+            this.db,
+            'salvage-rush',
+            roundId,
+            entry.results,
+            entry.finishedAt,
+            entry.tag,
+          )
           this.pending.delete(roundId)
           for (const result of entry.results) this.afterCommit?.(result.key)
         }
@@ -337,6 +380,7 @@ export class GameProgressWriter {
             haul.name,
             haul.score,
             haul.finishedAt,
+            haul.tag,
           )
           this.hauls.delete(id)
           this.afterCommit?.(haul.key)
@@ -385,4 +429,73 @@ export async function playerAchievements(db: Db, token: string) {
           ?.unlocked_at ?? null,
     })),
   }))
+}
+
+/** A board page in Play's shape (the Leaderboards page draws both the same way). */
+export interface SeasonBoardPage {
+  season: string
+  side: 'in' | 'out'
+  period: 'all' | 'week'
+  page: number
+  pages: number
+  total: number
+  entries: { rank: number; name: string; score: number; signed_in: boolean }[]
+}
+
+const SEASON_PAGE = 25
+
+/**
+ * One game's board from the rows recorded here, counting only scores tagged with the season (`in`) or only the others
+ * (`out`: before the season, after it, or before tagging existed). Salvage Rush ranks each player's best round,
+ * Scraplandia sums their hauls, as their Play boards do. A row's account key is never sent, only its name.
+ */
+export async function seasonBoard(
+  db: Db,
+  game: GameId,
+  season: string,
+  side: 'in' | 'out',
+  period: 'all' | 'week',
+  page: number,
+  now: number,
+): Promise<SeasonBoardPage> {
+  const inside = side === 'in'
+  const since = period === 'week' ? weekStartMs(now) : -1
+  const offset = (page - 1) * SEASON_PAGE
+  const rows =
+    game === 'salvage-rush'
+      ? sql`
+        SELECT DISTINCT ON (account_key) account_key, player_name, score, finished_at AS at
+        FROM game_round_results
+        WHERE game_id = 'salvage-rush' AND finished_at >= ${since}
+          AND ((${inside}::boolean AND season = ${season}) OR (NOT ${inside}::boolean AND season IS DISTINCT FROM ${season}))
+        ORDER BY account_key, score DESC, finished_at ASC`
+      : sql`
+        SELECT account_key, (array_agg(player_name ORDER BY finished_at DESC))[1] AS player_name,
+          SUM(score)::bigint AS score, MAX(finished_at) AS at
+        FROM game_hauls
+        WHERE finished_at >= ${since}
+          AND ((${inside}::boolean AND season = ${season}) OR (NOT ${inside}::boolean AND season IS DISTINCT FROM ${season}))
+        GROUP BY account_key`
+  const counted = await db.many<{ total: number | string }>(
+    sql`SELECT COUNT(*)::bigint AS total FROM (${rows}) AS board`,
+  )
+  const total = Number(counted[0]?.total) || 0
+  const found = await db.many<{ account_key: string; player_name: string; score: number | string }>(sql`
+    SELECT account_key, player_name, score FROM (${rows}) AS board
+    ORDER BY score DESC, at ASC, account_key ASC LIMIT ${SEASON_PAGE} OFFSET ${offset}
+  `)
+  return {
+    season,
+    side,
+    period,
+    page,
+    pages: Math.max(1, Math.ceil(total / SEASON_PAGE)),
+    total,
+    entries: found.map((row, i) => ({
+      rank: offset + i + 1,
+      name: String(row.player_name ?? '').slice(0, 40) || 'Player',
+      score: Number(row.score) || 0,
+      signed_in: row.account_key.startsWith('usr_'),
+    })),
+  }
 }

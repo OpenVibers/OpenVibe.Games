@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Scores name their version and season; Leaderboards can show one season** (plan card 85, GAMES-02). Every Salvage
+  Rush round result and Scraplandia haul now records the world version it was played on (the content digest the
+  server ran) and the season it finished in (migration 0024; a guest who signs in keeps the tags). A season is set
+  with `GAMES_SEASON=<id>,<first day>,<day after the last>` and is off by default. With one set, `/leaderboards`
+  shows "All scores", "This season" and "Outside the season" for those two games; the season boards are read from
+  the tagged rows here (`GET /api/v1/play/titles/:title/boards/:board?season=in|out`, `GET /api/v1/play/season`),
+  so a season's board never mixes in older scores. `progression.test.ts`, `playRoutes.test.ts`,
+  `leaderboards.test.ts`.
+
 - **Two official example creator worlds** (plan §4 Games: "creator worlds (none published yet)"; review next step 3): **Beacon Hill**, a sculpted hill with a beacon, a flagstone path, benches, a campfire and three zones, and **The Workshop**, a walled yard with a shed you can walk into, workbenches, crates, props, resource nodes and lamps. They are ordinary v2 map documents (`apps/server/src/worlds/exampleWorlds.ts`) that staff can open in `/editor`, published for the official OpenVibe account by `apps/server/src/worlds/seedExampleWorlds.ts` (`pnpm --filter @openvibe/server exec tsx scripts/seedExampleWorlds.ts`, idempotent, `--revise` updates a changed map) so `/worlds` and the home's creator-worlds section have real entries. A person's world is never touched. `exampleWorlds.test.ts`, `seedExampleWorlds.test.ts`.
 
 - Share: a creator world's page, a round's result page, the leaderboard and the in-game round result now open the network's one Share sheet (`data-ov-share-sheet`, openvibe-shared 4.114.0) with the page's public address. The result page now starts the shared navbar itself, which is what loads the sheet on the first press; `navigator.share` is gone.

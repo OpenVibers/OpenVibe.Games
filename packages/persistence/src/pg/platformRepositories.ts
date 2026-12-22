@@ -57,8 +57,8 @@ export function createIdentityRepository(db: Db): IdentityRepository {
     )
   async function moveProgress(from: string, into: string): Promise<void> {
     await db.exec(sql`
-      INSERT INTO game_round_results (game_id, round_id, account_key, player_name, score, rank, finished_at)
-      SELECT game_id, round_id, ${into}, player_name, score, rank, finished_at
+      INSERT INTO game_round_results (game_id, round_id, account_key, player_name, score, rank, finished_at, world_version, season)
+      SELECT game_id, round_id, ${into}, player_name, score, rank, finished_at, world_version, season
       FROM game_round_results WHERE account_key = ${from}
       ON CONFLICT (game_id, round_id, account_key) DO NOTHING
     `)
@@ -92,8 +92,8 @@ export function createIdentityRepository(db: Db): IdentityRepository {
     `)
     await db.exec(sql`DELETE FROM game_achievements WHERE account_key = ${from}`)
     await db.exec(sql`
-      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at)
-      SELECT ${into}, extraction_id, player_name, score, finished_at
+      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at, world_version, season)
+      SELECT ${into}, extraction_id, player_name, score, finished_at, world_version, season
       FROM game_hauls WHERE account_key = ${from}
       ON CONFLICT (account_key, extraction_id) DO NOTHING
     `)

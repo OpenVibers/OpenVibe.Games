@@ -162,4 +162,65 @@ describe('the Games read bridge to Play', () => {
     expect(await r.json()).toEqual({ error: 'play_unavailable' })
     off.close()
   })
+
+  it('names the season and answers its boards from the tagged rows, never from Play', async () => {
+    const reads: unknown[][] = []
+    const handle = createPlayProxy({
+      url: `http://127.0.0.1:${playPort}`,
+      address: () => '127.0.0.1',
+      season: { id: 'winter-2027', start: Date.UTC(2027, 0, 4), end: Date.UTC(2027, 2, 29) },
+      seasonBoard: async (game, side, period, page) => {
+        reads.push([game, side, period, page])
+        return {
+          season: 'winter-2027',
+          side,
+          period,
+          page,
+          pages: 1,
+          total: 1,
+          entries: [{ rank: 1, name: side === 'in' ? 'Ash' : 'Kim', score: 7, signed_in: false }],
+        }
+      },
+    })
+    const server = createServer((req, res) => {
+      if (!handle(req, res)) res.writeHead(404).end()
+    })
+    const port = await listen(server)
+    const get = async (path: string) => {
+      const r = await fetch(`http://127.0.0.1:${port}${path}`)
+      return { status: r.status, body: (await r.json()) as Record<string, unknown> }
+    }
+    expect(await get('/api/v1/play/season')).toEqual({
+      status: 200,
+      body: {
+        season: {
+          id: 'winter-2027',
+          first: '2027-01-04',
+          last: '2027-03-28',
+          titles: ['salvage-rush', 'scraplandia'],
+        },
+      },
+    })
+    const before = play.calls.length
+    const inside = await get('/api/v1/play/titles/salvage-rush/boards/best?season=in&period=week')
+    expect(inside.status).toBe(200)
+    expect(inside.body.entries).toEqual([{ rank: 1, name: 'Ash', score: 7, signed_in: false }])
+    expect((await get('/api/v1/play/titles/scraplandia/boards/haul?season=out')).body.side).toBe(
+      'out',
+    )
+    expect(reads).toEqual([
+      ['salvage-rush', 'in', 'week', 1],
+      ['scraplandia', 'out', 'all', 1],
+    ])
+    expect(play.calls.length).toBe(before)
+    expect((await get('/api/v1/play/titles/vibe-heroes/boards/stage?season=in')).status).toBe(404)
+    expect((await get('/api/v1/play/titles/salvage-rush/boards/best?season=next')).status).toBe(400)
+    server.close()
+
+    // Without GAMES_SEASON (the default) there is no season and no season board.
+    expect((await request('/api/v1/play/season')).text).toBe('{"season":null}')
+    const off = await request('/api/v1/play/titles/salvage-rush/boards/best?season=in')
+    expect(off.status).toBe(404)
+    expect(JSON.parse(off.text)).toEqual({ error: 'no_season_board' })
+  })
 })
