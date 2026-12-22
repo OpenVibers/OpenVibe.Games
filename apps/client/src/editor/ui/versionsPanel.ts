@@ -25,11 +25,20 @@ export interface VersionsPanelOptions {
   confirm?: (question: string) => boolean
 }
 
+/**
+ * What the list shows: `loading` until the server has answered, `failed` when it could not (neither is "no versions"),
+ * `ready` once a list is confirmed (an empty one means the world has none).
+ */
+export type VersionsState = 'loading' | 'ready' | 'failed'
+
 export class VersionsPanel {
   private versions: WorldVersion[] = []
   private owner = false
+  private state: VersionsState = 'loading'
   private status = ''
   private busy = false
+  /** Each load's number: only the newest load's answer is shown, so a slower, older one never overwrites it. */
+  private loadSeq = 0
 
   constructor(
     private readonly root: HTMLElement,
@@ -56,16 +65,33 @@ export class VersionsPanel {
 
   /** Reads the list and whether the caller owns the world (a team editor sees the list only). */
   async load(): Promise<void> {
+    const seq = ++this.loadSeq
+    // Until this load answers, an earlier list may be outdated: show neither it nor its Put back buttons.
+    this.state = 'loading'
+    this.status = ''
+    this.render()
+    let versions: WorldVersion[] | null = null
+    let owner = false
     try {
       const [list, team] = await Promise.all([
-        this.api<{ versions: WorldVersion[] }>(`${this.base}/versions`),
+        this.api<{ versions?: unknown }>(`${this.base}/versions`),
         this.api<{ role?: string }>(`${this.base}/team`).catch(() => ({ role: undefined })),
       ])
-      this.versions = list.versions
-      this.owner = team.role === 'owner'
-      this.status = ''
+      if (Array.isArray(list.versions)) versions = list.versions as WorldVersion[]
+      owner = team.role === 'owner'
     } catch {
-      this.status = 'Versions could not be loaded. Open this tab again to retry.'
+      versions = null
+    }
+    // A newer load started meanwhile: its answer is the one to show.
+    if (seq !== this.loadSeq) return
+    if (versions) {
+      this.versions = versions
+      this.owner = owner
+      this.state = 'ready'
+    } else {
+      this.versions = []
+      this.owner = false
+      this.state = 'failed'
     }
     this.render()
   }
@@ -102,13 +128,18 @@ export class VersionsPanel {
       if (text !== undefined) node.textContent = text
       return node
     }
-    const hint = this.versions.length
-      ? this.owner
-        ? 'Each publish keeps a version. Put an older one back if a change went wrong.'
-        : "Only the world's owner can put a version back."
-      : 'No versions yet. Publish your world from /worlds to keep one.'
+    const hint =
+      this.state === 'loading'
+        ? 'Loading versions…'
+        : this.state === 'failed'
+          ? 'Versions are unavailable right now. Open this tab again to retry.'
+          : this.versions.length
+            ? this.owner
+              ? 'Each publish keeps a version. Put an older one back if a change went wrong.'
+              : "Only the world's owner can put a version back."
+            : 'No versions yet. Publish your world from /worlds to keep one.'
     const list = el('ul', 'versions-list')
-    for (const v of this.versions) {
+    for (const v of this.state === 'ready' ? this.versions : []) {
       const row = el('li', 'versions-row')
       row.dataset['version'] = String(v.version)
       const what = el('span', 'versions-what')
@@ -136,6 +167,7 @@ export class VersionsPanel {
     }
     const status = el('p', 'versions-status', this.status)
     status.setAttribute('role', 'status')
+    this.root.dataset['state'] = this.state
     this.root.replaceChildren(el('p', 'versions-hint', hint), list, status)
   }
 }

@@ -89,6 +89,91 @@ describe('VersionsPanel', () => {
     expect(root.textContent).toContain('No versions yet. Publish your world from /worlds')
   })
 
+  it('cold-loading-failure-and-empty: loading and a failed list never read as "no versions"', async () => {
+    const hint = () => root.querySelector('.versions-hint')?.textContent ?? ''
+    // Cold, before any answer: loading, not empty.
+    const answers: ((r: Response) => void)[] = []
+    const pending = vi.fn(
+      () => new Promise<Response>((resolve) => answers.push(resolve)),
+    ) as unknown as typeof globalThis.fetch
+    const cold = panel({ fetch: pending })
+    expect(hint()).toBe('Loading versions…')
+    expect(root.textContent).not.toContain('No versions yet')
+    const loading = cold.panel.load()
+    expect(hint()).toBe('Loading versions…')
+    expect(root.dataset['state']).toBe('loading')
+    for (const answer of answers) answer(new Response('{}', { status: 503 }))
+    await loading
+
+    // The list failed: unavailable, not empty, and no rows or buttons.
+    const down = vi.fn(
+      async () => new Response('{}', { status: 503 }),
+    ) as unknown as typeof globalThis.fetch
+    const failed = panel({ fetch: down })
+    await failed.panel.load()
+    expect(root.dataset['state']).toBe('failed')
+    expect(hint()).toBe('Versions are unavailable right now. Open this tab again to retry.')
+    expect(root.textContent).not.toContain('No versions yet')
+
+    // A list that loaded, then a reload that fails: the old rows and Put back go away.
+    let up = true
+    const api = server('owner', [v(2, true), v(1)])
+    const flaky = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      up ? api.fetch(input, init) : new Response('{}', { status: 503 }),
+    ) as unknown as typeof globalThis.fetch
+    const again = panel({ fetch: flaky })
+    await again.panel.load()
+    expect(rows()).toHaveLength(2)
+    up = false
+    await again.panel.load()
+    expect(rows()).toHaveLength(0)
+    expect(root.querySelectorAll('.versions-back')).toHaveLength(0)
+    expect(hint()).toBe('Versions are unavailable right now. Open this tab again to retry.')
+
+    // An answer without a list is not a confirmed empty list either.
+    const odd = vi.fn(
+      async () => new Response('{}', { status: 200 }),
+    ) as unknown as typeof globalThis.fetch
+    await panel({ fetch: odd }).panel.load()
+    expect(root.dataset['state']).toBe('failed')
+
+    // Only a confirmed empty list says there are none.
+    await panel({ fetch: server('owner', []).fetch }).panel.load()
+    expect(root.dataset['state']).toBe('ready')
+    expect(hint()).toBe('No versions yet. Publish your world from /worlds to keep one.')
+  })
+
+  it('overlapping-list-newest-wins: an older load that answers last does not replace the newer list', async () => {
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    const waiting: ((r: Response) => void)[] = []
+    const fetch = vi.fn((input: RequestInfo | URL) =>
+      String(input).endsWith('/team')
+        ? Promise.resolve(json({ role: 'owner' }))
+        : new Promise<Response>((resolve) => waiting.push(resolve)),
+    ) as unknown as typeof globalThis.fetch
+    const { panel: p } = panel({ fetch })
+    const older = p.load()
+    const newer = p.load()
+    expect(waiting).toHaveLength(2)
+    // The newer load answers first with the list after a put back (3 is live)…
+    waiting[1]!(json({ versions: [v(3, true), v(2), v(1)] }))
+    await newer
+    // …then the older one answers with the list from before it (2 was live).
+    waiting[0]!(json({ versions: [v(2, true), v(1)] }))
+    await older
+    expect(rows().map((r) => r.dataset['version'])).toEqual(['3', '2', '1'])
+    expect(root.querySelectorAll('.versions-live')).toHaveLength(1)
+    expect(root.querySelector('.versions-row[data-version="3"] .versions-live')?.textContent).toBe(
+      'Live',
+    )
+    expect(backButton(3)).toBeNull()
+    expect(backButton(2)?.textContent).toBe('Put back')
+  })
+
   it('puts a version back, loads it into the editor and shows it as the newest', async () => {
     const api = server('owner', [v(2, true), v(1)])
     const { panel: p, opts } = panel({ fetch: api.fetch })
