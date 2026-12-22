@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { sql } from 'openvibe-sdk/db'
-import { openTestDb } from '../testing.js'
+import { MIGRATIONS_DIR, openTestDb } from '../testing.js'
 import { openPgStore } from './pgStore.js'
 import { createIdentityRepository } from './platformRepositories.js'
 import { WORLD_VERSIONS_KEPT, createCreatorWorldStore, mapRevision } from './creatorWorlds.js'
@@ -188,17 +190,139 @@ describe('creator worlds store', () => {
     expect(versions[0]).toMatchObject({ version: WORLD_VERSIONS_KEPT + 3, title: 'Moon' })
     expect(versions.at(-1)?.version).toBe(4)
     // A version that is gone cannot be put back; a kept one becomes the newest.
-    expect(await store.restoreVersion(world.id, 1, 50)).toBeNull()
-    const restored = await store.restoreVersion(world.id, 4, 51)
-    expect(restored?.version).toBe(WORLD_VERSIONS_KEPT + 4)
+    const revision = (await store.get(world.id))?.revision ?? ''
+    expect(await store.restoreVersion(world.id, 1, revision, 50)).toBeNull()
+    const restored = await store.restoreVersion(world.id, 4, revision, 51)
+    expect(restored).toMatchObject({ version: WORLD_VERSIONS_KEPT + 4 })
     expect((await store.map(world.id))?.map).toMatchObject({ spawn: [3, 1, 3] })
 
-    const exported = (await identity.exportSubject(KIM)).creatorWorlds[0] as { versions: unknown[] }
+    // The export carries the kept versions newest first, maps included, and says how many are no longer kept.
+    const exported = (await identity.exportSubject(KIM)).creatorWorlds[0] as {
+      version: number
+      versions: { version: number; map: { spawn: number[] } }[]
+      versions_not_kept: number
+    }
+    expect(exported.version).toBe(WORLD_VERSIONS_KEPT + 4)
     expect(exported.versions).toHaveLength(WORLD_VERSIONS_KEPT)
+    expect(exported.versions[0]).toMatchObject({
+      version: WORLD_VERSIONS_KEPT + 4,
+      map: { spawn: [3, 1, 3] },
+    })
+    expect(exported.versions.at(-1)?.version).toBe(5)
+    expect(exported.versions_not_kept).toBe(4)
     await identity.eraseSubjects([KIM])
     const left = await db.one<{ n: number }>(
       sql`SELECT count(*)::int AS n FROM creator_world_versions`,
     )
     expect(left.n).toBe(0)
+  })
+
+  it('keeps the map a world published before migration 0024 had as version 1, so its next save is version 2', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const world = await store.create({
+      ownerSubject: KIM,
+      ownerName: 'kim',
+      title: 'Old',
+      summary: '',
+      map: { ...MAP, spawn: [5, 1, 5] },
+      now: 1,
+    })
+    // As a world published before the upgrade is when migration 0024 runs: published, version 0, no versions.
+    await db.exec(
+      sql`UPDATE creator_worlds SET status = 'published', published_at = 2 WHERE id = ${world.id}`,
+    )
+    await db.query(readFileSync(join(MIGRATIONS_DIR, '0024_world_versions.sql'), 'utf8'))
+    expect(await store.get(world.id)).toMatchObject({ version: 1 })
+    await db.query(readFileSync(join(MIGRATIONS_DIR, '0024_world_versions.sql'), 'utf8'))
+    await store.saveMap(world.id, { ...MAP, spawn: [6, 1, 6] }, null, 3)
+    const versions = await store.versions(world.id)
+    expect(versions.map((v) => v.version)).toEqual([2, 1])
+    // The public baseline players had stays restorable.
+    const revision = (await store.get(world.id))?.revision ?? ''
+    expect(await store.restoreVersion(world.id, 1, revision, 4)).toMatchObject({ version: 3 })
+    expect((await store.map(world.id))?.map).toMatchObject({ spawn: [5, 1, 5] })
+  })
+
+  it('never puts a version over a stale revision or over draft work that is no kept version', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const world = await store.create({
+      ownerSubject: KIM,
+      ownerName: 'kim',
+      title: 'Draft',
+      summary: '',
+      map: { ...MAP, spawn: [1, 1, 1] },
+      now: 1,
+    })
+    await store.update(world.id, { status: 'published' }, 2)
+    const v2 = await store.saveMap(world.id, { ...MAP, spawn: [2, 1, 2] }, null, 3)
+    const v2Revision = (v2 as { revision: string }).revision
+    // Unpublished, then edited: spawn 77 is the owner's work and in no version.
+    await store.update(world.id, { status: 'draft' }, 4)
+    const draft = await store.saveMap(world.id, { ...MAP, spawn: [77, 1, 77] }, null, 5)
+    const draftRevision = (draft as { revision: string }).revision
+    // A stale revision (what the owner saw before the draft) is refused.
+    expect(await store.restoreVersion(world.id, 1, v2Revision, 6)).toBe('conflict')
+    expect((await store.map(world.id))?.map).toMatchObject({ spawn: [77, 1, 77] })
+    // The current revision does not overwrite the unkept draft either.
+    expect(await store.restoreVersion(world.id, 1, draftRevision, 7)).toBe('draft_not_kept')
+    expect((await store.map(world.id))?.map).toMatchObject({ spawn: [77, 1, 77] })
+    // Once the draft is a kept version (published), the current revision puts version 1 back.
+    const published = await store.update(world.id, { status: 'published' }, 8)
+    expect(published?.version).toBe(3)
+    expect(await store.restoreVersion(world.id, 1, draftRevision, 9)).toMatchObject({ version: 4 })
+    expect((await store.map(world.id))?.map).toMatchObject({ spawn: [1, 1, 1] })
+    // A draft whose map is a kept version loses nothing: it is restorable as well.
+    await store.update(world.id, { status: 'draft' }, 10)
+    const now = (await store.get(world.id))?.revision ?? ''
+    expect(await store.restoreVersion(world.id, 3, now, 11)).toMatchObject({
+      status: 'draft',
+      version: 4,
+    })
+    expect((await store.map(world.id))?.map).toMatchObject({ spawn: [77, 1, 77] })
+  })
+
+  it('treats the same map as no change: no new version, the same revision, no history evicted', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const world = await store.create({
+      ownerSubject: KIM,
+      ownerName: 'kim',
+      title: 'Same',
+      summary: '',
+      map: MAP,
+      now: 1,
+    })
+    await store.update(world.id, { status: 'published' }, 2)
+    for (let i = 1; i < WORLD_VERSIONS_KEPT; i++)
+      await store.saveMap(world.id, { ...MAP, spawn: [i, 1, i] }, null, 2 + i)
+    const before = await store.get(world.id)
+    expect(before?.version).toBe(WORLD_VERSIONS_KEPT)
+    const versions = await store.versions(world.id)
+    // Putting back the version the world has now, saving the stored map again (its keys in jsonb's order) or
+    // publishing the same map again changes nothing.
+    const restored = await store.restoreVersion(
+      world.id,
+      WORLD_VERSIONS_KEPT,
+      before?.revision ?? '',
+      30,
+    )
+    expect(restored).toMatchObject({ version: WORLD_VERSIONS_KEPT, revision: before?.revision })
+    const stored = (await store.map(world.id))?.map
+    expect(await store.saveMap(world.id, stored, before?.revision ?? null, 31)).toMatchObject({
+      version: WORLD_VERSIONS_KEPT,
+      revision: before?.revision,
+    })
+    // A draft edited and then set back to the same map (keys in another order, so another revision) is no new
+    // version when published again.
+    await store.update(world.id, { status: 'draft' }, 32)
+    await store.saveMap(world.id, { ...MAP, spawn: [99, 1, 99] }, null, 33)
+    const reordered = Object.fromEntries(Object.entries(stored as object).reverse())
+    await store.saveMap(world.id, reordered, null, 33)
+    expect((await store.update(world.id, { status: 'published' }, 34))?.version).toBe(
+      WORLD_VERSIONS_KEPT,
+    )
+    expect(await store.versions(world.id)).toEqual(versions)
   })
 })

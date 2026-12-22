@@ -95,7 +95,8 @@ function fromRow(row: Row): CreatorWorld {
 
 /**
  * When a published world's map is not its newest version yet, keeps it as the next one and drops versions beyond
- * WORLD_VERSIONS_KEPT. Call inside the transaction that changed the world.
+ * WORLD_VERSIONS_KEPT. The maps are compared as jsonb (by content, not by key order or revision), so publishing the
+ * same map again is no new version and evicts nothing. Call inside the transaction that changed the world.
  */
 async function cutVersion(db: Db, id: string, now: number): Promise<void> {
   const cut = await db.maybe<{ version: number }>(sql`
@@ -103,7 +104,7 @@ async function cutVersion(db: Db, id: string, now: number): Promise<void> {
     SELECT w.id, w.version + 1, w.revision, w.title, w.map, ${now} FROM creator_worlds w
     WHERE w.id = ${id} AND w.status = 'published' AND NOT EXISTS (
       SELECT 1 FROM creator_world_versions v
-      WHERE v.world_id = w.id AND v.version = w.version AND v.revision = w.revision)
+      WHERE v.world_id = w.id AND v.version = w.version AND v.map = w.map)
     RETURNING version
   `)
   if (!cut) return
@@ -204,10 +205,18 @@ export interface CreatorWorldStore {
   /** The world's kept published versions, newest first. */
   versions(id: string): Promise<CreatorWorldVersion[]>
   /**
-   * Puts a kept version's map back (a published world then gets it as a new version). Answers the world, or null
-   * when the world or that version is gone.
+   * Puts a kept version's map back (a published world then gets it as a new version). `ifMatch` is the revision the
+   * owner saw: a world whose map changed since answers 'conflict'; a map that is no kept version (an unpublished
+   * draft's work) is never overwritten and answers 'draft_not_kept'. A version whose map is the world's map already
+   * changes nothing (same revision, no new version). Answers the world, or null when the world or that version is
+   * gone.
    */
-  restoreVersion(id: string, version: number, now: number): Promise<CreatorWorld | null>
+  restoreVersion(
+    id: string,
+    version: number,
+    ifMatch: string,
+    now: number,
+  ): Promise<CreatorWorld | 'conflict' | 'draft_not_kept' | null>
   /** Removes the world and its place's rows. */
   remove(id: string): Promise<boolean>
 }
@@ -272,11 +281,13 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
     },
     async saveMap(id, map, ifMatch, now) {
       return db.tx(async () => {
-        const current = await db.maybe<{ revision: string }>(
-          sql`SELECT revision FROM creator_worlds WHERE id = ${id} FOR UPDATE`,
-        )
+        const current = await db.maybe<Row & { same: boolean }>(sql`
+          SELECT ${COLUMNS}, map = ${sql.json(map)}::jsonb AS same FROM creator_worlds WHERE id = ${id} FOR UPDATE
+        `)
         if (!current) return null
         if (ifMatch && ifMatch !== current.revision) return 'conflict' as const
+        // The same map (by content) changes nothing: the revision, the ETag and the versions stay.
+        if (current.same) return fromRow(current)
         const row = await db.one<Row>(sql`
           UPDATE creator_worlds SET map = ${sql.json(map)}, revision = ${mapRevision(map)}, updated_at = ${now}
           WHERE id = ${id} RETURNING ${COLUMNS}
@@ -303,14 +314,22 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
         publishedAt: Number(r.published_at),
       }))
     },
-    async restoreVersion(id, version, now) {
+    async restoreVersion(id, version, ifMatch, now) {
       return db.tx(async () => {
+        const world = await db.maybe<{ revision: string; kept: boolean }>(sql`
+          SELECT w.revision, EXISTS (
+            SELECT 1 FROM creator_world_versions v WHERE v.world_id = w.id AND v.map = w.map) AS kept
+          FROM creator_worlds w WHERE w.id = ${id} FOR UPDATE
+        `)
+        if (!world) return null
         const kept = await db.maybe<{ map: unknown }>(
           sql`SELECT map FROM creator_world_versions WHERE world_id = ${id} AND version = ${version}`,
         )
         if (!kept) return null
-        const saved = await this.saveMap(id, kept.map, null, now)
-        return saved === 'conflict' ? null : saved
+        if (ifMatch !== world.revision) return 'conflict' as const
+        if (!world.kept) return 'draft_not_kept' as const
+        const saved = await this.saveMap(id, kept.map, world.revision, now)
+        return saved === 'conflict' ? ('conflict' as const) : saved
       })
     },
     async update(id, patch, now) {
@@ -423,17 +442,29 @@ export async function removeWorldPlaces(db: Db, worldIds: readonly string[]): Pr
   }
 }
 
-/** A person's worlds, for their data export (ADR-033): everything but the account key. */
+/**
+ * A person's worlds, for their data export (ADR-033): everything but the account key, with the kept published
+ * versions newest first (at most WORLD_VERSIONS_KEPT, maps included) and `versions_not_kept`, how many earlier
+ * versions the store no longer has.
+ */
 export async function exportCreatorWorlds(
   db: Db,
   subject: string,
 ): Promise<Record<string, unknown>[]> {
   return db.many<Record<string, unknown>>(sql`
-    SELECT id, owner_name, title, summary, status, view, revision, plays, created_at, updated_at, published_at, map,
-      (SELECT coalesce(jsonb_agg(jsonb_build_object('version', v.version, 'title', v.title,
-         'published_at', v.published_at, 'map', v.map) ORDER BY v.version), '[]'::jsonb)
-       FROM creator_world_versions v WHERE v.world_id = creator_worlds.id) AS versions
-    FROM creator_worlds WHERE owner_subject = ${subject} ORDER BY created_at
+    SELECT w.id, w.owner_name, w.title, w.summary, w.status, w.view, w.revision, w.version, w.plays, w.created_at,
+      w.updated_at, w.published_at, w.map, k.versions,
+      GREATEST(w.version - k.n, 0)::int AS versions_not_kept
+    FROM creator_worlds w
+    CROSS JOIN LATERAL (
+      SELECT coalesce(jsonb_agg(jsonb_build_object('version', v.version, 'title', v.title, 'revision', v.revision,
+               'published_at', v.published_at, 'map', v.map) ORDER BY v.version DESC), '[]'::jsonb) AS versions,
+             count(*)::int AS n
+      FROM (
+        SELECT * FROM creator_world_versions WHERE world_id = w.id ORDER BY version DESC LIMIT ${WORLD_VERSIONS_KEPT}
+      ) v
+    ) k
+    WHERE w.owner_subject = ${subject} ORDER BY w.created_at
   `)
 }
 

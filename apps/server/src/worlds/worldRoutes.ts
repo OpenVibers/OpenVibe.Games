@@ -43,7 +43,8 @@ import type { WorldSharing } from './sharing.js'
  *   PUT    /api/worlds/:id/map        the owner saves (If-Match: revision); a running world reloads at once
  *   PATCH  /api/worlds/:id            { title?, summary?, status?, view? } owner: draft|published, 3d|top; staff: hidden|published
  *   GET    /api/worlds/:id/versions   its kept published versions, newest first (whoever may see the world)
- *   POST   /api/worlds/:id/versions/:n/restore   the owner puts version n's map back; a running world reloads at once
+ *   POST   /api/worlds/:id/versions/:n/restore   the owner puts version n's map back (If-Match: revision, required);
+ *                                        a running world reloads at once; an unkept draft is never overwritten
  *   DELETE /api/worlds/:id            the owner or games staff
  */
 
@@ -541,12 +542,36 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const world = CREATOR_WORLD_ID.test(id) ? await opts.store.get(id) : null
       if (!world || world.ownerSubject !== user.subjectId) return fail(404, 'world_not_found')
       if (!(await opts.limits.worldWrite(req, res, `world:${user.subjectId}`))) return
+      // The owner restores what they saw: the map's revision is required, so a stale page cannot replace newer work.
+      const ifMatch = parseIfMatch(req.headers['if-match'])
+      if (!ifMatch)
+        return fail(428, 'revision_required', {
+          detail: 'Send If-Match with the map revision you are replacing.',
+          revision: world.revision,
+        })
       const version = Number(match[3])
-      const restored = await opts.store.restoreVersion(id, version, now())
+      const restored = await opts.store.restoreVersion(id, version, ifMatch, now())
       if (!restored) return fail(404, 'version_not_found')
-      const stored = await opts.store.map(id)
-      if (stored) opts.host.applyMap(id, stored.map as MapFileV2)
-      opts.log.info('creator world version restored', { world: id, version, now: restored.version })
+      if (restored === 'conflict') {
+        const current = await opts.store.get(id)
+        return fail(409, 'stale_revision', current ? { revision: current.revision } : {})
+      }
+      if (restored === 'draft_not_kept')
+        return fail(409, 'draft_not_kept', {
+          detail:
+            'The map has changes that are not a kept version. Publish them, or keep a copy, before putting a version back.',
+          revision: world.revision,
+        })
+      // Putting back the map the world has already changes nothing: no new version, no reload.
+      if (restored.revision !== world.revision) {
+        const stored = await opts.store.map(id)
+        if (stored) opts.host.applyMap(id, stored.map as MapFileV2)
+        opts.log.info('creator world version restored', {
+          world: id,
+          version,
+          now: restored.version,
+        })
+      }
       send(res, 200, ownerView(restored, online(id)), { etag: `"${restored.revision}"` })
       return
     }
