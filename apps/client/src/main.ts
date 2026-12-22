@@ -52,6 +52,7 @@ import { TopDownMarkers } from './render/topDownMarkers.js'
 import { TouchControls } from './input/touchControls.js'
 import { TouchInputSource, TouchPad } from './input/touchInputSource.js'
 import { Connection, gameSocketUrl, getIdentity, saveName } from './net/connection.js'
+import { addressWithoutAuth } from './net/returnPath.js'
 import { BeamRenderer, type BeamState } from './render/beams.js'
 import { EntityView } from './render/entityView.js'
 import { Environment } from './render/environment.js'
@@ -271,7 +272,8 @@ async function start(): Promise<void> {
   const ssoParam = new URLSearchParams(location.search).get('ov_token')
   if (ssoParam) {
     localStorage.setItem('ovg_sso', ssoParam)
-    history.replaceState(null, '', location.pathname)
+    // Only the authentication parameters leave the address: the game/world/map pick stays (plan 160).
+    history.replaceState(null, '', addressWithoutAuth(location))
   }
   const ssoCookie = document.cookie
     .split('; ')

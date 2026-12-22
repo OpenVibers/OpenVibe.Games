@@ -55,7 +55,49 @@
     return t || cookie('ovg_sso') || undefined
   }
 
-  var here = location.pathname + location.search
+  // Where sign-in and sign-out come back to (plan 160; the same rules as src/net/returnPath.ts). The query picks the
+  // game, world or surf map, and a bare / on the play host is Scraplandia, so both keep that pick. Neither carries
+  // authentication state: this runs before main.ts takes a ?ov_token= out of the address, and a sign-out that came
+  // back with it would put the session straight back. Sign-out keeps only the pick; sign-in keeps the rest of the
+  // query (a /worlds?join= invite is what the person signs in for) without the authentication parameters.
+  var SELECTION_PARAMS = ['game', 'world', 'map']
+  var AUTH_PARAMS = [
+    'ov_token',
+    'token',
+    'auth',
+    'access_token',
+    'id_token',
+    'refresh_token',
+    'code',
+    'state',
+    'session_state',
+    'iss',
+    'error',
+    'error_description',
+    'error_uri',
+    'silent',
+    'next',
+  ]
+  function withQuery(params) {
+    var q = params.toString()
+    return location.pathname + (q ? '?' + q : '')
+  }
+  function signInReturn() {
+    var params = new URLSearchParams(location.search)
+    for (var i = 0; i < AUTH_PARAMS.length; i++) params.delete(AUTH_PARAMS[i])
+    return withQuery(params)
+  }
+  function signOutReturn() {
+    var params = new URLSearchParams(location.search)
+    var kept = new URLSearchParams()
+    for (var i = 0; i < SELECTION_PARAMS.length; i++) {
+      var value = params.get(SELECTION_PARAMS[i])
+      if (value !== null) kept.set(SELECTION_PARAMS[i], value)
+    }
+    return withQuery(kept)
+  }
+  var here = signInReturn()
+  var back = signOutReturn()
   // The three places people go every visit carry an icon; each game folds into the navbar's More (Shared 4.22): the
   // portal lists them all anyway, and six same-looking links read as clutter on a phone.
   var links = [
@@ -85,7 +127,7 @@
       heading: 'Account',
       items: [
         { name: 'Sign in', url: '/auth/login?next=' + encodeURIComponent(here) },
-        { name: 'Sign out', url: '/auth/logout?next=' + encodeURIComponent(location.pathname) },
+        { name: 'Sign out', url: '/auth/logout?next=' + encodeURIComponent(back) },
         { name: 'Themes', url: NETWORK + '/themes' },
       ],
     },
@@ -103,7 +145,8 @@
       sessionUrl: '/auth/me',
       loginUrl: '/auth/login?next=' + encodeURIComponent(here),
       onLogout: function () {
-        location.href = '/auth/logout?next=' + encodeURIComponent(location.pathname)
+        // Read again at the click: the game may have changed the address since the page loaded.
+        location.href = '/auth/logout?next=' + encodeURIComponent(signOutReturn())
       },
       links: links,
       menu: { after: [{ label: 'Map editor', href: EDITOR, icon: 'map' }] },
