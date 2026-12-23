@@ -37,6 +37,8 @@ function run(partial: Partial<SurfRunRecord> = {}): SurfRunRecord {
     finishFrac: 0.75,
     fails: 0,
     createdAt: Date.now(),
+    runtime: 'openvibe-browser',
+    mapDigest: null,
     ...partial,
   }
 }

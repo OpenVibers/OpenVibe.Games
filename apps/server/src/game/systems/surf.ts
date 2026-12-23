@@ -3,8 +3,12 @@ import { SurfRunState, placeMoveStateAt, surfRunMapOf, type SurfRunResult } from
 import { newEntityId, qfromYaw, vec3 } from '@openvibe/shared'
 import type { ClientSurfRestart } from '@openvibe/protocol'
 import type { PlayerSession } from '../playerSession.js'
+import { SURF_BROWSER_RUNTIME, surfMapDigest } from '../surfReceipt.js'
 import type { ServerContext } from './context.js'
 import type { HandlerMap, System } from './system.js'
+
+/** Digests by compiled map object: a map is hashed once, and a replaced map is a new object. */
+const MAP_DIGESTS = new WeakMap<object, string>()
 
 /**
  * Surf (OpenVibe.Surf Ride): the run clock, ordered checkpoints, fail
@@ -33,6 +37,19 @@ export class SurfSystem implements System {
     this.enabled = getMapOverride(ctx.world.content.world)?.surf !== undefined
   }
 
+  /**
+   * The digest of the compiled map this room simulates now. An editor save can
+   * replace the map while a run is under way, so a run names a map only when it
+   * is still the one the player joined on.
+   */
+  private mapDigest(): string | null {
+    const override = getMapOverride(this.ctx.world.content.world)
+    if (!override) return null
+    let digest = MAP_DIGESTS.get(override)
+    if (!digest) MAP_DIGESTS.set(override, (digest = surfMapDigest(override)))
+    return digest
+  }
+
   onJoin(session: PlayerSession): void {
     const map = this.runMap()
     if (!map) return
@@ -41,6 +58,7 @@ export class SurfSystem implements System {
     session.surfPb = null
     session.surfWr = null
     session.surfPbSplits = []
+    session.surfMapDigest = this.mapDigest()
     this.teleport(session, map.spawn, map.spawnYaw)
     void this.loadRecords(session)
     this.sendState(session)
@@ -179,6 +197,7 @@ export class SurfSystem implements System {
     let wr = session.surfWr === null || result.timeMs < session.surfWr
     let rank: number | null = null
     if (records) {
+      const digest = this.mapDigest()
       try {
         const outcome = await records.record({
           id: newEntityId(),
@@ -195,6 +214,8 @@ export class SurfSystem implements System {
           finishFrac: result.finishFrac,
           fails: result.fails,
           createdAt: Date.now(),
+          runtime: SURF_BROWSER_RUNTIME,
+          mapDigest: digest === session.surfMapDigest ? digest : null,
         })
         pb = outcome.pb
         wr = outcome.wr

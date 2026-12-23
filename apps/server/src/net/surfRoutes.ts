@@ -3,6 +3,7 @@ import { SURF_MAPS, surfMap, type SurfMapInfo } from '@openvibe/content'
 import type { Db } from 'openvibe-sdk/db'
 import { isGuestToken } from '../platform/accounts.js'
 import { PgSurfRecords } from '../platform/surfRuns.js'
+import { surfRunReceipt } from '../game/surfReceipt.js'
 import { resolveNetworkUser } from './networkAuth.js'
 import { hashGuestKey } from './guestIdentity.js'
 
@@ -13,6 +14,7 @@ import { hashGuestKey } from './guestIdentity.js'
  *   GET /api/surf/maps
  *   GET /api/surf/maps/:id
  *   GET /api/surf/maps/:id/ghost?of=wr|pb
+ *   GET /api/surf/runs/:id            (a run's receipt)
  *
  * Maps and the WR ghost are briefly public-cached; a PB ghost is private.
  * `pb` needs the caller's identity: a Network bearer or a guest token (the
@@ -53,6 +55,30 @@ function mapInfo(id: string): SurfMapInfo | undefined {
   return SURF_MAPS.find((m) => m.id === id)
 }
 
+/** Run ids are ULID-like (`newEntityId`); anything else is not a run. */
+const RUN_ID = /^[0-9a-z-]{1,64}$/
+
+/**
+ * `GET /api/surf/runs/:id`: the run's receipt (game/surfReceipt.ts). It holds
+ * no name and no account, so it is public like the board that lists the id.
+ */
+function serveReceipt(res: ServerResponse, options: SurfRoutesOptions, id: string): boolean {
+  if (!RUN_ID.test(id)) {
+    noStore(res, 404, { error: 'unknown_run' })
+    return true
+  }
+  const records = new PgSurfRecords(options.db, null, options.log ?? (() => {}))
+  void records
+    .receiptRow(id)
+    .then((row) => {
+      if (!row) return noStore(res, 404, { error: 'unknown_run' })
+      const author = mapInfo(row.mapId)?.author ?? 'unknown'
+      send(res, 200, surfRunReceipt(row, author), JSON_CACHE)
+    })
+    .catch(() => noStore(res, 503, { error: 'surf_unavailable' }))
+  return true
+}
+
 export function handleSurfRead(
   req: IncomingMessage,
   res: ServerResponse,
@@ -62,6 +88,8 @@ export function handleSurfRead(
   const url = new URL(req.url ?? '/', 'http://games.local')
   if (!url.pathname.startsWith('/api/surf/')) return false
   const parts = url.pathname.split('/').filter(Boolean) // api surf maps <id> ghost
+  if (parts[0] === 'api' && parts[1] === 'surf' && parts[2] === 'runs' && parts.length === 4)
+    return serveReceipt(res, options, parts[3]!)
   if (parts[0] !== 'api' || parts[1] !== 'surf' || parts[2] !== 'maps') return false
   const records = new PgSurfRecords(options.db, null, options.log ?? (() => {}))
   const id = parts[3]
