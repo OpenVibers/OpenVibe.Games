@@ -87,7 +87,7 @@ export function worldPageHtml(world: CreatorWorld, siteUrl: string, shell: Shell
   <p class="eyebrow">CREATOR WORLD</p>
   <h1>${escapeHtml(world.title)}</h1>
   <p class="by">by ${escapeHtml(world.ownerName)}</p>
-  ${world.remixedFrom ? `<p class="by">Remix of <a href="/worlds/${escapeHtml(world.remixedFrom.id)}">${escapeHtml(world.remixedFrom.title)}</a> by ${escapeHtml(world.remixedFrom.owner)}</p>` : ''}
+  ${world.remixedFrom ? `<p class="by">Remix of <a href="/worlds/${escapeHtml(world.remixedFrom.id)}">${escapeHtml(world.remixedFrom.title)}</a>${world.remixedFrom.version ? ` (version ${world.remixedFrom.version})` : ''} by ${escapeHtml(world.remixedFrom.owner)}</p>` : ''}
   ${world.summary ? `<p class="summary">${escapeHtml(world.summary)}</p>` : ''}
   <p class="stats">${escapeHtml(visits)}</p>
   <div class="row">
