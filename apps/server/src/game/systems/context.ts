@@ -71,10 +71,14 @@ export interface GameIntegrations {
   playerJoined?: (key: string) => void
   /** Revisit item rewards after a guest account is adopted. */
   guestAdopted?: (subject: string) => void
-  /** Called only for completed server-simulated rounds. Never accepts a client message. */
+  /**
+   * Called only for completed server-simulated rounds. Never accepts a client message. `worldVersion` is the content
+   * digest the room ran when the round ended, so the score names the version it was played on.
+   */
   roundFinished?: (
     roundId: string,
     results: { key: string; name: string; score: number; rank: number }[],
+    worldVersion: string,
   ) => void
   /**
    * The player's own best score for the game, read from the rows we keep. Null when they have no

@@ -64,9 +64,9 @@ Production: `pnpm build`, then `DATABASE_URL=… DATABASE_DIRECT_URL=… STATIC_
   `apps/server` and `packages/persistence` know PostgreSQL; `packages/*` never import browser-only APIs.
 - **Simulation:** 30 Hz fixed tick, 15 Hz snapshots; kinematic Source/Quake controller, client prediction + rewind +
   interpolation; physics sleep is first-class (settled props cost nothing on the wire).
-- **Data:** [packages/persistence/migrations/](packages/persistence/migrations/) (24 migrations: characters, world,
+- **Data:** [packages/persistence/migrations/](packages/persistence/migrations/) (25 migrations: characters, world,
   props, instances/leases, progress, hauls, inventory rewards, casual, Play sync, telemetry, creator worlds/scripts/
-  teams/assets, surf, AI matches, sharing, outbox, world versions). A write-behind flusher means the tick never awaits I/O; SIGTERM
+  teams/assets, surf, AI matches, sharing, outbox, world versions, round versions). A write-behind flusher means the tick never awaits I/O; SIGTERM
   drains it.
 - **Pages:** `/` (portal; on play.openvibe.games `/` is the game), `/play`, `/editor`, `/worlds`,
   `/achievements`, `/leaderboards`, `/developers`, `/play/vibe-heroes`, `/healthz`, `/api/ready`, `/metrics`.
