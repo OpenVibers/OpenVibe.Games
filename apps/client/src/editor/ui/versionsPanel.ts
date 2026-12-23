@@ -11,6 +11,8 @@ export interface WorldVersion {
   published_at: string
   /** What players get now. */
   live: boolean
+  /** The scripts that ran with it; null (or absent) for a version kept before scripts were recorded. */
+  scripts?: { id: string; version: string }[] | null
 }
 
 export interface VersionsPanelOptions {
@@ -153,6 +155,17 @@ export class VersionsPanel {
         ),
       )
       if (v.live) what.append(el('span', 'versions-live', 'Live'))
+      // Putting a version back puts its scripts back too, so the row says which ones it had.
+      if (Array.isArray(v.scripts))
+        what.append(
+          el(
+            'small',
+            'versions-scripts',
+            v.scripts.length
+              ? `Scripts: ${v.scripts.map((s) => `${s.id} ${s.version}`).join(', ')}`
+              : 'No scripts',
+          ),
+        )
       row.append(what)
       // The newest version is the map already there; putting it back would change nothing.
       if (this.owner && v.version !== this.versions[0]?.version) {

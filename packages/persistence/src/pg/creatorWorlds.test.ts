@@ -190,11 +190,21 @@ describe('creator worlds store', () => {
     // A version that is gone cannot be put back; a kept one becomes the newest.
     expect(await store.restoreVersion(world.id, 1, 50)).toBeNull()
     const restored = await store.restoreVersion(world.id, 4, 51)
-    expect(restored?.version).toBe(WORLD_VERSIONS_KEPT + 4)
+    expect(restored).toMatchObject({
+      scriptsChanged: false,
+      world: { version: WORLD_VERSIONS_KEPT + 4 },
+    })
     expect((await store.map(world.id))?.map).toMatchObject({ spawn: [3, 1, 3] })
 
-    const exported = (await identity.exportSubject(KIM)).creatorWorlds[0] as { versions: unknown[] }
+    // The export carries each version's scripts and the world's own.
+    await store.saveScripts(world.id, [{ id: 'hello', version: '1.0.0' }], 52)
+    const exported = (await identity.exportSubject(KIM)).creatorWorlds[0] as {
+      scripts: unknown[]
+      versions: { scripts: unknown }[]
+    }
     expect(exported.versions).toHaveLength(WORLD_VERSIONS_KEPT)
+    expect(exported.versions.at(-1)?.scripts).toEqual([{ id: 'hello', version: '1.0.0' }])
+    expect(exported.scripts).toEqual([{ id: 'hello', version: '1.0.0' }])
     await identity.eraseSubjects([KIM])
     const left = await db.one<{ n: number }>(
       sql`SELECT count(*)::int AS n FROM creator_world_versions`,

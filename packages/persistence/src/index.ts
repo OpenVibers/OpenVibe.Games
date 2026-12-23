@@ -20,6 +20,7 @@ export {
   WORLD_VERSIONS_KEPT,
   type CreatorWorld,
   type CreatorWorldVersion,
+  type RestoredWorldVersion,
   type CreatorWorldStatus,
   type CreatorWorldStore,
   type CreatorWorldView,
