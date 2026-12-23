@@ -155,6 +155,19 @@ export function installEditorProbe(d: EditorProbeDeps): void {
     worldToScreen: (p: [number, number, number]) =>
       d.cameraController.worldToScreen(new Vector3(p[0], p[1], p[2])),
     setToolByName: (t: string) => d.tools.set(t as Tool),
+    /**
+     * The render buffer's size in CSS pixels next to the canvas's own. They
+     * differ while a layout change has not reached the engine yet, and every
+     * projection and pick made then is off.
+     */
+    drawingSize: () => {
+      const engine = d.scene.getEngine()
+      const scale = engine.getHardwareScalingLevel()
+      return {
+        render: [engine.getRenderWidth() * scale, engine.getRenderHeight() * scale],
+        canvas: [d.canvas.clientWidth, d.canvas.clientHeight],
+      }
+    },
     selectByIds: (ids: string[]) => d.selection.replaceMany(ids),
     undo: () => {
       d.history.undo()

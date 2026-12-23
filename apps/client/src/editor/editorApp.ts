@@ -1045,6 +1045,12 @@ export async function bootEditor(): Promise<void> {
     placement.resetYaw()
     refreshPivot()
     ui.refreshTools()
+    // The brush row just appeared or went away, and the canvas changed size
+    // with it. The ResizeObserver below only catches up on a later frame;
+    // until then the render buffer, the camera's projection and every pick
+    // still use the old size, so the first stroke after picking a tool landed
+    // beside the point the cursor showed. Follow the canvas now.
+    engine.resize()
     refreshVisuals()
   })
 
