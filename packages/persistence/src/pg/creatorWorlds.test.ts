@@ -211,4 +211,58 @@ describe('creator worlds store', () => {
     )
     expect(left.n).toBe(0)
   })
+
+  it('a version kept before scripts were recorded gets the scripts that ran with it before they change', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const world = await store.create({
+      ownerSubject: KIM,
+      ownerName: 'kim',
+      title: 'Old',
+      summary: '',
+      map: MAP,
+      now: 1,
+    })
+    const good = [{ id: 'counter', version: '1.0.0' }]
+    const bad = [{ id: 'counter', version: '1.1.0' }]
+    await store.saveScripts(world.id, good, 2)
+    expect((await store.update(world.id, { status: 'published' }, 3))?.version).toBe(1)
+    // The release before migration 0027 kept version 1 without its scripts.
+    await db.exec(
+      sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
+    )
+
+    // Publishing again changes neither its map nor its scripts: no new version.
+    expect((await store.update(world.id, { status: 'published' }, 4))?.version).toBe(1)
+    expect((await store.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([[1, good]])
+
+    // A bad script saved after the deployment: putting version 1 back undoes it.
+    await db.exec(
+      sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
+    )
+    expect((await store.saveScripts(world.id, bad, 5))?.version).toBe(2)
+    expect((await store.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([
+      [2, bad],
+      [1, good],
+    ])
+    expect(await store.restoreVersion(world.id, 1, 6)).toMatchObject({
+      scriptsChanged: true,
+      world: { version: 3 },
+    })
+    expect(await store.scripts(world.id)).toEqual(good)
+
+    // Putting back a version kept without its scripts leaves them alone, and still records the live version's.
+    await db.exec(
+      sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
+    )
+    expect(await store.restoreVersion(world.id, 2, 7)).toMatchObject({
+      scriptsChanged: false,
+      world: { version: 3 },
+    })
+    expect((await store.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([
+      [3, good],
+      [2, null],
+      [1, null],
+    ])
+  })
 })

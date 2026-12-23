@@ -228,4 +228,6 @@ game engine like Garry's Mod, s&box or Roblox).
   published world is its next version, and `GET /api/worlds/:id/versions` names each version's scripts (id and version,
   never their source). Putting a version back puts its scripts back too; when they differ the running world stops the
   same way, so a script turned off for going over its tick budget is undone by putting back the version before it. A
-  version kept before migration 0027 has no recorded scripts (`scripts: null`) and leaves the world's scripts alone.
+  version kept before migration 0027 has no recorded scripts (`scripts: null`) and leaves the world's scripts alone,
+  except the newest one: the first change after the deployment records the world's scripts on it first, so putting it
+  back undoes a script saved since.
