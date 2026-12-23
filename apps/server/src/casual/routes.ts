@@ -2,7 +2,8 @@
  * The casual games' HTTP API (plan T22). The page talks to it with small JSON requests: no WebSocket, so a
  * phone in an in-app browser starts in one round trip.
  *
- *   POST /api/v1/casual/:game/session      the player's save (created on first visit; `src`/`c` kept then)
+ *   POST /api/v1/casual/:game/session      the player's save (created on first visit; `src`/`c` kept then,
+ *                                          unless the browser sends Sec-GPC or DNT)
  *   POST /api/v1/casual/:game/actions      { key, action } → the new state, under the idempotency key
  *   GET  /api/v1/casual/:game/leaderboard  the furthest signed-in players
  *   GET  /api/v1/casual/:game/ledger       the player's own currency and item history
@@ -15,7 +16,14 @@ import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Db } from 'openvibe-sdk/db'
 import type { Logger } from '@openvibe/shared'
-import { CASUAL_GAMES, packDigest, parseAction, type CasualPack } from '@openvibe/casual'
+import {
+  CASUAL_GAMES,
+  campaignOf,
+  headersOptOut,
+  packDigest,
+  parseAction,
+  type CasualPack,
+} from '@openvibe/casual'
 import { isGuestToken } from '../platform/accounts.js'
 import { hashGuestKey } from '../net/guestIdentity.js'
 import { canEditMap, resolveNetworkUser, type NetworkUser } from '../net/networkAuth.js'
@@ -44,7 +52,6 @@ interface Who {
 const PATH = /^\/api\/v1\/casual\/([a-z0-9-]{1,40})\/(session|actions|leaderboard|ledger|numbers)$/
 const READS = new Set(['leaderboard', 'ledger', 'numbers'])
 const ACTION_KEY = /^[A-Za-z0-9_-]{8,64}$/
-const TAG = /^[A-Za-z0-9_-]{1,32}$/
 const MAX_BODY = 4096
 const SESSION_TTL_MS = 60_000
 const MAX_SESSIONS = 10_000
@@ -196,14 +203,16 @@ export function createCasualRoutes(
           send(400, { error: 'invalid_request', message: 'Expected a JSON object.' })
           return
         }
-        const tag = (v: unknown) => (typeof v === 'string' && TAG.test(v) ? v.toLowerCase() : null)
+        // A browser that sends Global Privacy Control or Do Not Track is counted under no campaign, and the
+        // campaign an earlier visit left on its save is dropped.
+        const optedOut = headersOptOut(req.headers)
         const t = now()
         const save = await openSave(opts.db, pack, id.key, {
           now: t,
           name: id.name,
           guestKey: id.guestKey,
-          source: tag(body.src),
-          campaign: tag(body.c),
+          ...campaignOf(body, optedOut),
+          forgetCampaign: optedOut,
         })
         send(200, {
           state: save.state,

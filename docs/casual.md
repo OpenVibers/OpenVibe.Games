@@ -59,6 +59,10 @@ Actions: `collect`, `battle {stage}`, `sweep {stage, times}`, `team {heroes}`, `
 
 - The landing route is `/play/<game>?src=<source>&c=<campaign>`. The page sends `src` and `c` with the first visit
   and removes them from the address bar; they are kept on the save (first-party only) for campaign numbers.
+- A browser that asks not to be tracked (Global Privacy Control or Do Not Track: `navigator.globalPrivacyControl`,
+  `Sec-GPC: 1`, `DNT: 1`) is counted under no campaign. The page does not send `src` and `c`, the server does not
+  keep them, and a later visit with the signal removes them from the player's save and this browser's guest save.
+  Page and server decide with the same rule, `campaignOf` in `packages/casual/src/attribution.ts`.
 - `…/numbers` is how a campaign is judged: landings, first battles, stage 5, sign-ins, D1 and D7. Returns are read
   from the ledger (any currency or item change that day).
 - The page's share card (Open Graph and X `summary_large_image`) and its JSON-LD are filled in by the server.

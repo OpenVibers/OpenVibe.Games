@@ -3,6 +3,7 @@ import { createRng } from '@openvibe/shared'
 import {
   apply,
   BASE_STARS,
+  campaignOf,
   DEFAULT_POWER,
   drawOdds,
   energyNow,
@@ -10,6 +11,7 @@ import {
   featuredFor,
   heroDef,
   heroStats,
+  headersOptOut,
   idlePending,
   newPlayer,
   notices,
@@ -383,5 +385,32 @@ describe('parseAction', () => {
     ]) {
       expect(parseAction(bad)).toBeNull()
     }
+  })
+})
+
+describe('campaign attribution', () => {
+  it('keeps an ad link’s well-formed source and campaign, lowercased', () => {
+    expect(campaignOf({ src: 'X', c: 'Launch-1' }, false)).toEqual({
+      source: 'x',
+      campaign: 'launch-1',
+    })
+    expect(campaignOf({ src: 'a b', c: 'x'.repeat(33) }, false)).toEqual({
+      source: null,
+      campaign: null,
+    })
+    expect(campaignOf({ src: 7, c: null }, false)).toEqual({ source: null, campaign: null })
+  })
+
+  it('keeps nothing when the browser opted out of tracking', () => {
+    expect(campaignOf({ src: 'x', c: 'launch-1' }, true)).toEqual({ source: null, campaign: null })
+  })
+
+  it('reads Sec-GPC: 1 and DNT: 1 as an opt-out, and nothing else', () => {
+    expect(headersOptOut({ 'sec-gpc': '1' })).toBe(true)
+    expect(headersOptOut({ dnt: ' 1 ' })).toBe(true)
+    expect(headersOptOut({ dnt: ['0', '1'] })).toBe(true)
+    expect(headersOptOut({})).toBe(false)
+    expect(headersOptOut({ 'sec-gpc': '0', dnt: '0' })).toBe(false)
+    expect(headersOptOut({ 'sec-gpc': undefined })).toBe(false)
   })
 })
