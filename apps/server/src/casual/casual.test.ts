@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import type { Server } from 'node:http'
+import { request, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -144,6 +144,36 @@ describe('casual sessions', () => {
     })
     expect(first.status).toBe(200)
     expect(first.body.created).toBe(true)
+    expect(await db.many(sql`SELECT source, campaign FROM casual_saves`)).toEqual([
+      { source: null, campaign: null },
+    ])
+  })
+
+  it('keeps no campaign when the signal arrives on two header lines', async () => {
+    // fetch would fold the lines into one; a raw request sends two `Sec-GPC: 1` lines, which Node joins as `1, 1`.
+    const status = await new Promise<number>((resolve, reject) => {
+      const u = new URL(`${base}${S}/session`)
+      const r = request(
+        {
+          host: u.hostname,
+          port: u.port,
+          path: u.pathname,
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-guest-token': GUEST,
+            'sec-gpc': ['1', '1'],
+          },
+        },
+        (res) => {
+          res.resume()
+          res.on('end', () => resolve(res.statusCode ?? 0))
+        },
+      )
+      r.on('error', reject)
+      r.end(JSON.stringify({ src: 'x', c: 'launch-1' }))
+    })
+    expect(status).toBe(200)
     expect(await db.many(sql`SELECT source, campaign FROM casual_saves`)).toEqual([
       { source: null, campaign: null },
     ])

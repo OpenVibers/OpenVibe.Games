@@ -413,4 +413,10 @@ describe('campaign attribution', () => {
     expect(headersOptOut({ 'sec-gpc': '0', dnt: '0' })).toBe(false)
     expect(headersOptOut({ 'sec-gpc': undefined })).toBe(false)
   })
+
+  it('reads a signal sent on two lines, which arrives joined with a comma', () => {
+    expect(headersOptOut({ 'sec-gpc': '1, 1' })).toBe(true)
+    expect(headersOptOut({ dnt: '0,1' })).toBe(true)
+    expect(headersOptOut({ dnt: '0, 0', 'sec-gpc': '10' })).toBe(false)
+  })
 })

@@ -19,9 +19,14 @@ export function campaignOf(input: { src?: unknown; c?: unknown }, optedOut: bool
   return { source: tag(input.src), campaign: tag(input.c) }
 }
 
-/** True when request headers carry an opt-out: `Sec-GPC: 1` or `DNT: 1`. */
+/**
+ * True when request headers carry an opt-out: `Sec-GPC: 1` or `DNT: 1`. A header sent on two lines reaches the
+ * server joined with commas (`1, 1`), the same field by HTTP's rules, so each comma-separated value counts.
+ */
 export function headersOptOut(headers: Record<string, string | string[] | undefined>): boolean {
   const on = (v: string | string[] | undefined) =>
-    (Array.isArray(v) ? v : [v]).some((x) => typeof x === 'string' && x.trim() === '1')
+    (Array.isArray(v) ? v : [v]).some(
+      (x) => typeof x === 'string' && x.split(',').some((part) => part.trim() === '1'),
+    )
   return on(headers['sec-gpc']) || on(headers.dnt)
 }
