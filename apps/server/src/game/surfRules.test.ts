@@ -53,7 +53,7 @@ function sessionFor(override: ReturnType<typeof loadSurfOverride>) {
     surfPb: null as number | null,
     surfWr: null as number | null,
     surfPbSplits: [] as number[],
-    surfMapDigest: null as string | null,
+    surfMapJoined: null as object | null,
     fallVy: 0,
     stats: normalizeStats(undefined),
     statsDirty: false,
@@ -214,7 +214,7 @@ describe('surf run receipt fields', () => {
     fails: 0,
   }
 
-  function finishOn(replaceMapMidRun: boolean) {
+  function finishOn(replaceMapMidRun: boolean | 'and back') {
     const { override, world } = surfWorld()
     const session = sessionFor(override)
     const ctx = ctxFor(session, [], []) as any
@@ -227,6 +227,8 @@ describe('surf run receipt fields', () => {
     surf.onJoin(session as any)
     // An editor save replaces the compiled map object while the run is under way.
     if (replaceMapMidRun) setMapOverride({ ...override, spawnYaw: 1 }, world.id)
+    // ...and a second save (an undo) puts back a map identical to the one joined on.
+    if (replaceMapMidRun === 'and back') setMapOverride(structuredClone(override), world.id)
     return { surf, session, recorded, override }
   }
 
@@ -243,6 +245,16 @@ describe('surf run receipt fields', () => {
     const { surf, session, recorded } = finishOn(true)
     await (surf as any).finish(session, result)
     expect(recorded[0].runtime).toBe(SURF_BROWSER_RUNTIME)
+    expect(recorded[0].mapDigest).toBeNull()
+  })
+
+  it('names no map when the map was replaced and then saved back to the same layout mid-run', async () => {
+    // Part of this run was simulated on the other layout: it must not get the
+    // joined map's digest (and so a comparable key) just because the last save
+    // restored identical content.
+    const { surf, session, recorded, override } = finishOn('and back')
+    expect(surfMapDigest(structuredClone(override))).toBe(surfMapDigest(override))
+    await (surf as any).finish(session, result)
     expect(recorded[0].mapDigest).toBeNull()
   })
 

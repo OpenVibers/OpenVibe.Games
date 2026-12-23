@@ -38,16 +38,18 @@ export class SurfSystem implements System {
   }
 
   /**
-   * The digest of the compiled map this room simulates now. An editor save can
-   * replace the map while a run is under way, so a run names a map only when it
-   * is still the one the player joined on.
+   * The compiled map this room simulates now, and its digest. An editor save
+   * replaces the map while a run is under way, so a run names a map only when it
+   * is still the very object the player joined on: comparing digests would let a
+   * save and a save back (an undo) name a map the run was partly simulated
+   * without.
    */
-  private mapDigest(): string | null {
+  private currentMap(): { map: object; digest: string } | null {
     const override = getMapOverride(this.ctx.world.content.world)
     if (!override) return null
     let digest = MAP_DIGESTS.get(override)
     if (!digest) MAP_DIGESTS.set(override, (digest = surfMapDigest(override)))
-    return digest
+    return { map: override, digest }
   }
 
   onJoin(session: PlayerSession): void {
@@ -58,7 +60,7 @@ export class SurfSystem implements System {
     session.surfPb = null
     session.surfWr = null
     session.surfPbSplits = []
-    session.surfMapDigest = this.mapDigest()
+    session.surfMapJoined = this.currentMap()?.map ?? null
     this.teleport(session, map.spawn, map.spawnYaw)
     void this.loadRecords(session)
     this.sendState(session)
@@ -197,7 +199,7 @@ export class SurfSystem implements System {
     let wr = session.surfWr === null || result.timeMs < session.surfWr
     let rank: number | null = null
     if (records) {
-      const digest = this.mapDigest()
+      const current = this.currentMap()
       try {
         const outcome = await records.record({
           id: newEntityId(),
@@ -215,7 +217,7 @@ export class SurfSystem implements System {
           fails: result.fails,
           createdAt: Date.now(),
           runtime: SURF_BROWSER_RUNTIME,
-          mapDigest: digest === session.surfMapDigest ? digest : null,
+          mapDigest: current && current.map === session.surfMapJoined ? current.digest : null,
         })
         pb = outcome.pb
         wr = outcome.wr
