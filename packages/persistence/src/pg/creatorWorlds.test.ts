@@ -48,9 +48,16 @@ describe('creator worlds store', () => {
       summary: '',
       map: MAP,
       now: 1001,
-      remixedFrom: { id: world.id, title: 'Moon base', owner: 'kim' },
+      remixedFrom: { id: world.id, title: 'Moon base', owner: 'kim', version: 4 },
     })
-    expect(remix.remixedFrom).toEqual({ id: world.id, title: 'Moon base', owner: 'kim' })
+    // The credit keeps the source's published version it copied (migration 0025).
+    expect(remix.remixedFrom).toEqual({
+      id: world.id,
+      title: 'Moon base',
+      owner: 'kim',
+      version: 4,
+    })
+    expect((await store.get(remix.id))?.remixedFrom?.version).toBe(4)
     // Seen in first person unless the owner chooses from above (migration 0017); a remix can carry the view.
     expect(world.view).toBe('3d')
     expect((await store.update(world.id, { view: 'top' }, 1002))?.view).toBe('top')

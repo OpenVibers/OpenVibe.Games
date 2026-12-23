@@ -187,6 +187,8 @@ type Probe = {
   worldToScreen: (p: number[]) => [number, number]
   setToolByName: (t: string) => void
   selectByIds: (ids: string[]) => void
+  /** Collaboration state; `owns` is the selected ids whose edit lock this editor holds. */
+  collab: () => { connected: boolean; owns: string[] }
   undo: () => void
   redo: () => void
   setCameraPose: (pos: number[], rot: number[]) => void
@@ -1746,6 +1748,32 @@ section('W. Painting imported models')
         return probeOf(pg, (p) => p.primaryId())
       }
 
+      /**
+       * Hold the object's edit lock before a stroke on it. This editor has the
+       * collaboration socket open, and a dab on an object whose lock it does not
+       * hold yet only asks the server for the lock: the dab itself is dropped
+       * (editorApp's paintAt: nothing changes before the lock is ours). A short
+       * stroke that ends before the grant comes back therefore records nothing
+       * at all, and on a busy CI runner that round trip outlasted the whole
+       * stroke. Selecting the object asks for its lock, as a user's click does;
+       * the stroke starts once the lock is held. Selection changes nothing on
+       * the surface, and the gizmo stays away while the paint tool is active.
+       */
+      const holdLock = async (id: string): Promise<{ connected: boolean; owns: string[] }> => {
+        await probeArgs(pg, ([p, i]) => p.selectByIds([i as unknown as string]), id)
+        await pg
+          .waitForFunction(
+            (i) => {
+              const c = (window as never as { __editor: Probe }).__editor.collab()
+              return !c.connected || c.owns.includes(i)
+            },
+            id,
+            { timeout: 10_000 },
+          )
+          .catch(() => undefined)
+        return probeOf(pg, (p) => p.collab())
+      }
+
       const uvModel = await probeArgs(
         pg,
         ([p, bytes]) => p.importModelBytes('quad.glb', bytes as unknown as number[]),
@@ -1788,6 +1816,12 @@ section('W. Painting imported models')
         brushLayout.onCanvas && brushLayout.besideCanvas && brushLayout.withinWidth && hit === first,
         { ...brushLayout, hit, expected: first },
       )
+      const firstLock = await holdLock(first!)
+      ok(
+        "the editor holds the model's edit lock before painting it",
+        !firstLock.connected || firstLock.owns.includes(first!),
+        firstLock,
+      )
       await pg.mouse.move(at[0], at[1])
       await pg.waitForTimeout(150)
       await pg.mouse.down()
@@ -1807,7 +1841,7 @@ section('W. Painting imported models')
       ok(
         'painting a model writes a per-MESH surface, not a whole-object one',
         slots.length === 1,
-        painted,
+        { painted, lock: firstLock },
       )
       ok('and that surface carries a mask', painted[slots[0]!]?.hasMask === true, painted)
 
@@ -1885,11 +1919,27 @@ section('W. Painting imported models')
         bareHit,
         expected: bare,
       })
+      const bareLock = await holdLock(bare!)
+      ok(
+        "the editor holds the UV-less model's edit lock before painting it",
+        !bareLock.connected || bareLock.owns.includes(bare!),
+        bareLock,
+      )
       await pg.mouse.move(paintAt[0], paintAt[1])
       await pg.waitForTimeout(150)
+      // What is under the pointer at the moment of the press, so a stroke that
+      // records nothing says whether it missed the model or was refused.
+      const pressHit = await probeArgs(
+        pg,
+        ([p, x, y]) => p.pickIdAt(x as number, y as number),
+        paintAt[0],
+        paintAt[1],
+      )
       await pg.mouse.down()
-      await pg.mouse.move(paintAt[0] + 4, paintAt[1] + 4)
-      await pg.waitForTimeout(80)
+      for (let i = 1; i <= 4; i++) {
+        await pg.mouse.move(paintAt[0] + i, paintAt[1] + i)
+        await pg.waitForTimeout(60)
+      }
       await pg.mouse.up()
       await pg.waitForTimeout(500)
       const bareSurfaces = await probeArgs(
@@ -1900,7 +1950,7 @@ section('W. Painting imported models')
       ok(
         'a model with no UVs still records paint (box projection, not silence)',
         Object.keys(bareSurfaces).some((k) => k.startsWith('mesh:')),
-        bareSurfaces,
+        { bareSurfaces, lock: bareLock, pressHit, expected: bare, paintAt },
       )
 
       // Game parity: save, then load the GAME page against the same server

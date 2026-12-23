@@ -444,6 +444,44 @@ describe('/api/worlds', () => {
     expect(full.body.error).toBe('world_limit')
   })
 
+  it("names the source's published version in a remix's credit, and keeps it when the source moves on", async () => {
+    const { call } = await setup(3)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon base' })).body.id)
+    expect(
+      (await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).body.version,
+    ).toBe(1)
+    const first = await call('POST', `/api/worlds/${id}/remix`, 'lee')
+    expect(first.body.remixed_from).toEqual({
+      id,
+      title: 'Moon base',
+      owner: 'kim',
+      url: `/worlds/${id}`,
+      version: 1,
+    })
+    const firstId = String(first.body.id)
+
+    // The owner saves while published: version 2. A new remix credits 2, the first one still says 1.
+    const map = await call('GET', `/api/worlds/${id}/map`, 'kim')
+    const next: MapFileV2 = { ...emptyMapV2(), spawn: [5, 1, 5] }
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', next, { 'if-match': map.etag ?? '' })
+    expect((await call('GET', `/api/worlds/${id}`)).body.version).toBe(2)
+    const second = await call('POST', `/api/worlds/${id}/remix`, 'lee')
+    expect(second.body.remixed_from).toMatchObject({ id, version: 2 })
+    expect((await call('GET', `/api/worlds/${firstId}`, 'lee')).body.remixed_from).toMatchObject({
+      id,
+      version: 1,
+    })
+
+    // The owner's copy of a world taken back to a draft and changed names no version: that map was never published.
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })
+    const draft = await call('GET', `/api/worlds/${id}/map`, 'kim')
+    const changed: MapFileV2 = { ...next, spawn: [3, 1, 3] }
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', changed, { 'if-match': draft.etag ?? '' })
+    const own = await call('POST', `/api/worlds/${id}/remix`, 'kim')
+    expect(own.status).toBe(201)
+    expect(own.body.remixed_from).toMatchObject({ id, version: null })
+  })
+
   it('lets a signed-in person make, save, publish and delete a world; staff take one down', async () => {
     const { call, calls } = await setup()
     expect((await call('POST', '/api/worlds', undefined, { title: 'x' })).status).toBe(401)

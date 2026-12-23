@@ -25,8 +25,11 @@ export interface CreatorWorld {
   createdAt: number
   updatedAt: number
   publishedAt: number | null
-  /** The world this one was remixed from, as it was then (migration 0013); null for an original. */
-  remixedFrom: { id: string; title: string; owner: string } | null
+  /**
+   * The world this one was remixed from, as it was then (migration 0013); null for an original. `version` is the
+   * source's published version that was copied (migration 0025), null when unknown.
+   */
+  remixedFrom: { id: string; title: string; owner: string; version: number | null } | null
   /** How often other people remixed this world. */
   remixes: number
   view: CreatorWorldView
@@ -71,12 +74,13 @@ interface Row {
   remixed_from: string | null
   remixed_from_title: string | null
   remixed_from_owner: string | null
+  remixed_from_version: number | string | null
   remixes: number | string | null
   view: CreatorWorldView | null
   version: number | string | null
 }
 
-const COLUMNS = sql`id, owner_subject, owner_name, title, summary, status, revision, plays, created_at, updated_at, published_at, remixed_from, remixed_from_title, remixed_from_owner, remixes, view, version`
+const COLUMNS = sql`id, owner_subject, owner_name, title, summary, status, revision, plays, created_at, updated_at, published_at, remixed_from, remixed_from_title, remixed_from_owner, remixed_from_version, remixes, view, version`
 
 function fromRow(row: Row): CreatorWorld {
   return {
@@ -96,6 +100,7 @@ function fromRow(row: Row): CreatorWorld {
           id: row.remixed_from,
           title: row.remixed_from_title ?? '',
           owner: row.remixed_from_owner ?? '',
+          version: row.remixed_from_version === null ? null : Number(row.remixed_from_version),
         }
       : null,
     remixes: Number(row.remixes ?? 0),
@@ -171,8 +176,8 @@ export interface CreatorWorldStore {
     summary: string
     map: unknown
     now: number
-    /** A remix: the world it copies, as it is now (kept as the credit). */
-    remixedFrom?: { id: string; title: string; owner: string }
+    /** A remix: the world it copies, as it is now (kept as the credit), with the published version copied if any. */
+    remixedFrom?: { id: string; title: string; owner: string; version?: number | null }
     view?: CreatorWorldView
   }): Promise<CreatorWorld>
   get(id: string): Promise<CreatorWorld | null>
@@ -246,10 +251,11 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
       const from = input.remixedFrom ?? null
       const row = await db.one<Row>(sql`
         INSERT INTO creator_worlds (id, owner_subject, owner_name, title, summary, map, revision, created_at, updated_at,
-                                    remixed_from, remixed_from_title, remixed_from_owner, view)
+                                    remixed_from, remixed_from_title, remixed_from_owner, remixed_from_version, view)
         VALUES (${id}, ${input.ownerSubject}, ${input.ownerName}, ${input.title}, ${input.summary},
                 ${sql.json(input.map)}, ${mapRevision(input.map)}, ${input.now}, ${input.now},
-                ${from ? from.id : null}, ${from ? from.title : null}, ${from ? from.owner : null}, ${input.view ?? '3d'})
+                ${from ? from.id : null}, ${from ? from.title : null}, ${from ? from.owner : null},
+                ${from?.version ?? null}, ${input.view ?? '3d'})
         RETURNING ${COLUMNS}
       `)
       return fromRow(row)
