@@ -1685,9 +1685,33 @@ section('W. Painting imported models')
       zones: [],
     },
     async (pg) => {
+      /**
+       * Wait until the canvas's drawing buffer has the shape of the canvas.
+       *
+       * Picking a tool shows or hides its strip under the viewport, which
+       * resizes the canvas at once; the drawing buffer follows only when the
+       * editor's ResizeObserver runs `engine.resize()` on the next rendered
+       * frame, and under software GL on a busy runner that frame can come late.
+       * Until then every projection and pick is made in the OLD aspect, so a
+       * model found under the pointer moves away the moment the buffer
+       * catches up and the stroke lands on the terrain behind it.
+       */
+      const canvasSettled = async (): Promise<void> => {
+        await pg.waitForFunction(
+          () => {
+            const c = document.getElementById('game') as HTMLCanvasElement | null
+            if (!c || c.width === 0 || c.height === 0 || c.clientHeight === 0) return false
+            return Math.abs(c.width / c.height - c.clientWidth / c.clientHeight) < 0.01
+          },
+          undefined,
+          { timeout: 30_000 },
+        )
+      }
+
       /** Arm a model and click visible terrain, clear of the placement strip. */
       const place = async (modelId: string, x: number, y: number): Promise<string | null> => {
         await probeArgs(pg, ([p, id]) => p.armModel(id as unknown as string), modelId)
+        await canvasSettled()
         const target = (await probeArgs(
           pg,
           ([p, px, py]) => {
@@ -1742,6 +1766,7 @@ section('W. Painting imported models')
       await probeOf(pg, (p) => p.setToolByName('paint'))
       await probeOf(pg, (p) => p.setPaintTexture('wood_planks'))
       await pg.waitForTimeout(200)
+      await canvasSettled()
       const at = (await probeArgs(
         pg,
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
@@ -1810,21 +1835,25 @@ section('W. Painting imported models')
       const bare = await place(bareModel!, 700, 480)
       await probeOf(pg, (p) => p.setToolByName('paint'))
       await pg.waitForTimeout(150)
+      await canvasSettled()
       const bareAt = (await probeArgs(
         pg,
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
         bare,
       )) as [number, number]
       // The pointer must really reach the UV-less model before anything is painted
-      // on it. The scene is still settling after the placement - the camera moves
-      // to the new object and the mesh arrives a moment later - and until the
-      // pointer hits the model the stroke is recorded nowhere at all. So the
-      // projection is taken again and again until the model answers the pick, and
-      // the stroke is put on a pixel where only this model stands.
+      // on it. The scene is still settling after the placement - the paint strip
+      // has just shrunk the canvas and the drawing buffer follows a frame later
+      // (see canvasSettled), and the mesh arrives a moment after that - and until
+      // the pointer hits the model the stroke is recorded nowhere at all. So the
+      // projection is taken again and again, on a settled canvas, until the model
+      // answers the pick, and the stroke is put on a pixel where only this model
+      // stands.
       let paintAt: [number, number] = bareAt
       let bareHit = ''
       const bareDeadline = Date.now() + 20_000
       while (Date.now() < bareDeadline) {
+        await canvasSettled()
         const at = (await probeArgs(
           pg,
           ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
