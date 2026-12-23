@@ -152,6 +152,8 @@ function publicView(world: CreatorWorld, online: number) {
           title: world.remixedFrom.title,
           owner: world.remixedFrom.owner,
           url: `/worlds/${world.remixedFrom.id}`,
+          // The source's published version that was copied (migration 0025); null when unknown.
+          version: world.remixedFrom.version,
         }
       : null,
     remixes: world.remixes,
@@ -372,19 +374,26 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const stored = await opts.store.map((source as CreatorWorld).id)
       if (!stored) fail(404, 'not_found')
       const src = source as CreatorWorld
+      const copied = stored as { map: unknown; revision: string }
+      // The credit names the published version copied: a published world's map is its newest version (each save
+      // while published makes one), so it is that number unless the map changed between the two reads.
+      const version =
+        src.status === 'published' && src.version > 0 && copied.revision === src.revision
+          ? src.version
+          : null
       const world = await opts.store.create({
         ownerSubject: user.subjectId,
         ownerName: user.name,
         title: `${src.title.slice(0, TITLE_MAX - 8).trimEnd()} (remix)`,
         summary: src.summary,
-        map: (stored as { map: unknown }).map,
+        map: copied.map,
         now: now(),
-        remixedFrom: { id: src.id, title: src.title, owner: src.ownerName },
+        remixedFrom: { id: src.id, title: src.title, owner: src.ownerName, version },
         view: src.view,
       })
       await opts.sharing?.register(world).catch((err) => opts.log.warn('remix share row not registered', { world: world.id, error: String(err?.message ?? err) }))
       if (!own) await opts.store.countRemix(src.id)
-      opts.log.info('creator world remixed', { world: world.id, from: src.id })
+      opts.log.info('creator world remixed', { world: world.id, from: src.id, version })
       send(res, 201, ownerView(world, 0))
       return
     }
