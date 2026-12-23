@@ -1,6 +1,8 @@
 import type { ContentPackV2 } from '../pack.js'
-import { blankHeights, emptyMapV2, type MapFileV2 } from '../mapFileV2.js'
+import { blankHeights, compileMapFileV2, emptyMapV2, type MapFileV2 } from '../mapFileV2.js'
 import { ScriptModSchema, type ScriptMod } from '../schema/scriptMod.js'
+import { effectiveShape, type StaticBody } from '../schema/world.js'
+import { WATER_LEVEL, mapTerrainHeightAt } from '../terrain.js'
 
 /**
  * Creator worlds: a place a signed-in player builds in /editor and publishes at /worlds. The server and
@@ -23,6 +25,9 @@ export function creatorWorldOf(placeId: string | undefined | null): string | nul
   return id && CREATOR_WORLD_ID.test(id) ? id : null
 }
 
+/** Where a creator world's players start when its map has no Spawn point. */
+export const CREATOR_SPAWN: readonly [number, number, number] = [0, 1.2, 4]
+
 export function creatorWorldPack(worldId: string): ContentPackV2 {
   if (!CREATOR_WORLD_ID.test(worldId)) throw new Error(`not a creator world id: ${worldId}`)
   return {
@@ -31,7 +36,7 @@ export function creatorWorldPack(worldId: string): ContentPackV2 {
       name: 'Creator world',
       flatTerrain: true,
       groundHalfExtent: 80,
-      spawnPoint: [0, 1.2, 4],
+      spawnPoint: [...CREATOR_SPAWN],
       spawnYaw: 0,
       statics: [],
       resourceNodes: [],
@@ -116,6 +121,51 @@ export function creatorMapIssues(map: MapFileV2, bytes: number): string[] {
   )
     issues.push('statics: painted surfaces are not available in creator worlds yet')
   return issues
+}
+
+/** How far above the Spawn point a static's top may be and still count as the floor a player lands on. */
+const SPAWN_STEP = 1
+
+/** Whether a player at (x, y, z) comes down on this static, above the sea. */
+function staticUnder(s: StaticBody, x: number, y: number, z: number): boolean {
+  const shape = effectiveShape(s)
+  const half: [number, number, number] =
+    shape.type === 'box'
+      ? [shape.size[0] / 2, shape.size[1] / 2, shape.size[2] / 2]
+      : shape.type === 'cylinder'
+        ? [shape.radius, shape.height / 2, shape.radius]
+        : [shape.radius, shape.radius, shape.radius]
+  const dx = x - s.pos[0]
+  const dz = z - s.pos[2]
+  const tilted = !!s.rot && (Math.abs(s.rot[0]) > 0.02 || Math.abs(s.rot[2]) > 0.02)
+  if (tilted || shape.type === 'sphere') {
+    // A tilted piece (a ramp) or a ball: its reach around the centre, generously, so a real floor is never refused.
+    const reach = Math.hypot(half[0], half[1], half[2])
+    const top = s.pos[1] + reach
+    return top > WATER_LEVEL && top <= y + SPAWN_STEP + reach && Math.hypot(dx, dz) <= reach
+  }
+  const top = s.pos[1] + half[1]
+  if (top <= WATER_LEVEL || top > y + SPAWN_STEP) return false
+  if (shape.type === 'cylinder') return Math.hypot(dx, dz) <= half[0]
+  // Into the box's own frame: physics turns it by its yaw (qfromYaw), world = (lx·cos + lz·sin, −lx·sin + lz·cos).
+  const yaw = s.rot ? s.rot[1] : s.yaw
+  const cos = Math.cos(yaw)
+  const sin = Math.sin(yaw)
+  const lx = dx * cos - dz * sin
+  const lz = dx * sin + dz * cos
+  return Math.abs(lx) <= half[0] && Math.abs(lz) <= half[2]
+}
+
+/**
+ * Whether a creator world's players start on something: ground above the sea under the Spawn point, or a floor the
+ * creator built there. A map with no ground under its spawn drops every player who joins into the water, which is
+ * what an empty map does (games-scrap-island.md: "empty terrain and water spawn"), so such a world is not published.
+ */
+export function spawnOnGround(map: MapFileV2): boolean {
+  const [x, y, z] = map.spawn ?? CREATOR_SPAWN
+  const ground = mapTerrainHeightAt(compileMapFileV2(map), x, z)
+  if (ground !== null && ground > WATER_LEVEL) return true
+  return map.statics.some((s) => staticUnder(s, x, y, z))
 }
 
 /**

@@ -272,6 +272,11 @@ function sampleOverride(map: MapOverride, x: number, z: number): number | null {
   return h
 }
 
+/** The highest level terrain at (x, z) in a compiled map, or null where none covers it. */
+export function mapTerrainHeightAt(map: MapOverride, x: number, z: number): number | null {
+  return sampleOverride(map, x, z)
+}
+
 /**
  * Terrain elevation at (x, z), or null where the world has no terrain.
  * Callers that must place something regardless (spawn fallbacks) decide their

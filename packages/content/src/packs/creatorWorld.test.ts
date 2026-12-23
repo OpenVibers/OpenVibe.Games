@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createContent } from '../index.js'
-import { emptyMapV2, type MapFileV2 } from '../mapFileV2.js'
+import { blankHeights, emptyMapV2, type MapFileV2 } from '../mapFileV2.js'
 import {
   CREATOR_MAP_LIMITS,
   CREATOR_SCRIPT_LIMITS,
@@ -9,6 +9,7 @@ import {
   creatorPlaceId,
   creatorWorldOf,
   creatorWorldPack,
+  spawnOnGround,
   starterCreatorMap,
   STARTER_GROUND_ID,
 } from './creatorWorld.js'
@@ -126,5 +127,61 @@ describe('creator worlds', () => {
     const content = createContent([{ mods: one.scripts }], creatorWorldPack('wk3j9x0a2bq'))
     expect(content.allMods().map((m) => m.id)).toEqual(['hello'])
     expect(content.digest).not.toBe(createContent([], creatorWorldPack('wk3j9x0a2bq')).digest)
+  })
+
+  describe('the Spawn point stands on something', () => {
+    const at = (map: MapFileV2, spawn: [number, number, number]): MapFileV2 => ({ ...map, spawn })
+    const floor = (
+      size: [number, number, number],
+      pos: [number, number, number],
+      turn: { yaw?: number; rot?: [number, number, number] } = {},
+    ): MapFileV2['statics'][number] => ({
+      id: 'floor',
+      shape: { type: 'box', size },
+      pos,
+      yaw: 0,
+      color: '#808080',
+      ...turn,
+    })
+
+    it('on a new world, and anywhere on its starter ground', () => {
+      expect(spawnOnGround(starterCreatorMap())).toBe(true)
+      expect(spawnOnGround(at(starterCreatorMap(), [70, 0.5, -70]))).toBe(true)
+    })
+
+    it('not on an empty map, past the edge of the ground, or on ground sunk under the sea', () => {
+      expect(spawnOnGround(emptyMapV2())).toBe(false)
+      expect(spawnOnGround(at(starterCreatorMap(), [95, 1, 0]))).toBe(false)
+      const sunk = starterCreatorMap()
+      const ground = sunk.terrains[0]
+      if (!ground) throw new Error('starter ground missing')
+      sunk.terrains = [{ ...ground, pos: [0, -2, 0], heights: blankHeights(ground.sub) }]
+      expect(spawnOnGround(sunk)).toBe(false)
+    })
+
+    it('on a floor the creator built over the water, but not beside it, under it, or on one under the sea', () => {
+      const raft = { ...emptyMapV2(), statics: [floor([6, 0.5, 6], [20, 0.25, 20])] }
+      expect(spawnOnGround(at(raft, [21, 1.2, 19]))).toBe(true)
+      expect(spawnOnGround(at(raft, [30, 1.2, 20]))).toBe(false)
+      expect(spawnOnGround(at(raft, [20, -3, 20]))).toBe(false)
+      const sunk = { ...emptyMapV2(), statics: [floor([6, 0.5, 6], [20, -2, 20])] }
+      expect(spawnOnGround(at(sunk, [20, -1, 20]))).toBe(false)
+    })
+
+    it('follows a turned pier the way physics turns it', () => {
+      // 40 m long on its own z, turned 45°: it runs from the origin towards +x +z, not +x −z.
+      const pier = {
+        ...emptyMapV2(),
+        statics: [floor([2, 0.5, 40], [0, 0.25, 0], { yaw: Math.PI / 4 })],
+      }
+      expect(spawnOnGround(at(pier, [10, 1, 10]))).toBe(true)
+      expect(spawnOnGround(at(pier, [10, 1, -10]))).toBe(false)
+      const euler = {
+        ...emptyMapV2(),
+        statics: [floor([2, 0.5, 40], [0, 0.25, 0], { rot: [0, Math.PI / 4, 0] })],
+      }
+      expect(spawnOnGround(at(euler, [10, 1, 10]))).toBe(true)
+      expect(spawnOnGround(at(euler, [10, 1, -10]))).toBe(false)
+    })
   })
 })
