@@ -138,6 +138,30 @@ describe('the season tabs', () => {
     expect(rows()).toEqual([])
   })
 
+  test('never draw the unsplit board under a season tab when the server ignores ?season= (the previous release)', async () => {
+    let seasonBoards = true
+    await open('?game=salvage-rush', (url) => {
+      if (url.pathname === '/api/v1/play/season')
+        return json({ season: WINTER, counts: { in: 3, out: 1 } })
+      // The previous release has no season boards: it answers every score, without a side or a season.
+      if (url.searchParams.get('season') && seasonBoards)
+        return json(board('Lee', { side: url.searchParams.get('season'), season: WINTER }))
+      return json(board('Kim'))
+    })
+    sideButton('in').click()
+    await settle()
+    expect(rows()).toEqual(['Lee'])
+    // The server is rolled back while the page stays open; the next read of a side gets every score.
+    seasonBoards = false
+    sideButton('out').click()
+    await settle()
+    expect(rows()).toEqual([])
+    expect($('status').textContent).toBe(
+      'The season board is unavailable right now. Try again in a minute.',
+    )
+    expect($('lede').textContent).toBe('Only scores from outside the season.')
+  })
+
   test('drop a late season answer for the game the person already left', async () => {
     let answerRush!: (r: Response) => void
     await open('?game=salvage-rush', (url) => {

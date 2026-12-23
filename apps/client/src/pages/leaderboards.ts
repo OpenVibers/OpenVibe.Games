@@ -36,8 +36,9 @@ interface BoardPage {
   pages: number
   total: number
   entries: { rank: number; name: string; score: number; signed_in: boolean }[]
-  /** Only on a season board: the season the rows were counted for. */
+  /** Only on a season board: the season the rows were counted for, and the side they are. */
   season?: SeasonDef
+  side?: 'in' | 'out'
 }
 
 type Side = '' | 'in' | 'out'
@@ -270,6 +271,9 @@ async function load(): Promise<void> {
     if (!response.ok) throw new Error(`unavailable: ${response.status}`)
     const data = (await response.json()) as BoardPage
     if (id !== loadId) return
+    // A server without season boards (the previous release) ignores ?season= and answers every score: that is not
+    // this side's board, so it is never drawn under the season tab.
+    if (side && (data.side !== side || !data.season)) throw new Error('not a season board')
     if (side) {
       shownSeason = data.season ?? null
       lede.textContent = seasonLede()
