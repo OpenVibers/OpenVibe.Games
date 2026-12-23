@@ -755,6 +755,14 @@ export async function bootEditor(): Promise<void> {
         keyOf: editorToken,
         nameOf: defaultEditorName,
         onRemoteSaved: () => void saveController.pollRemote(),
+        // A welcomed session holds nothing yet: what was selected (and its
+        // lock request) before the welcome, or while reconnecting, never
+        // reached the server, so say it again now.
+        onReady: () => {
+          lockedForSelection = []
+          connection.sendSelection(selection.ids())
+          syncSelectionLocks()
+        },
         onLockDenied: (owner) => ui.setMessage(`🔒 held by ${owner} — you have read-only access`),
         onChange: () => {
           refreshVisuals()

@@ -20,6 +20,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The map editor lost its collaboration session right after joining.** It sent its camera, selection and
+  lock requests as soon as the socket opened, before the server had authorized its `hello`; the server closes
+  such a socket, so whenever authorization took longer than the first camera tick the editor sat disconnected
+  for four seconds, edited without locks meanwhile, and the lock it had asked for never arrived. It now sends
+  only `hello` until the server's `welcome`, counts as connected from then on, and asks again for its
+  selection's locks (`apps/client/src/editor/collaboration/editorConnection.test.ts`). This was the intermittent
+  red in the editor e2e's model painting checks.
 - **A drag at the end of the casual game's view did nothing.** The game view (`.cg-view`) is a scroll area
   inside a page that scrolls, and it held its overscroll, so once the view reached its end a finger drag moved
   neither the view nor the page and the footer could not be reached from the game. The view now passes the drag
