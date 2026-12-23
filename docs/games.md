@@ -82,7 +82,9 @@ five (`GAMES_CREATOR_WORLDS_PER_PERSON`). A world is made at `/worlds`, built in
   until a terrain patch is added in the editor.
 - **Publishing needs ground under the spawn:** the owner's first step from draft to published is refused with 422
   `spawn_not_on_ground` when the Spawn point stands on nothing above the sea (`spawnOnGround()`: terrain above the
-  water, or a static floor under it), and `/worlds` shows how to fix it. Already published worlds, publishing again
+  water, or a static floor under it), and `/worlds` shows how to fix it. "Under" means at or below the spawn: a
+  spawn inside or beneath the ground or a floor falls through it. Each terrain and piece is measured where physics
+  puts it (turned, scaled, on the collision triangles). Already published worlds, publishing again
   and staff putting a world back are not checked.
 - **Editing:** the owner alone, over `PUT /api/worlds/:id/map`, with no collaboration socket (`/editor-ws` stays
   staff-only). Creator maps use the built-in materials: no uploaded textures, models or paint masks (they wait for

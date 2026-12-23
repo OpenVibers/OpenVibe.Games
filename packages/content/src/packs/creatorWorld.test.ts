@@ -14,6 +14,7 @@ import {
   STARTER_GROUND_ID,
 } from './creatorWorld.js'
 import { parseMapFile } from '../mapFileV2.js'
+import { encodeHeights } from '../mapFile.js'
 
 describe('creator worlds', () => {
   it('maps world ids to places and back, refusing anything else', () => {
@@ -182,6 +183,102 @@ describe('creator worlds', () => {
       }
       expect(spawnOnGround(at(euler, [10, 1, 10]))).toBe(true)
       expect(spawnOnGround(at(euler, [10, 1, -10]))).toBe(false)
+    })
+
+    // Each case below was measured against Rapier with the server's movement kernel: the spawns refused here drop
+    // the player to the safety floor under the sea (y −0.58) or out of the world.
+    const ground = (map: MapFileV2): MapFileV2['terrains'][number] => {
+      const t = map.terrains[0]
+      if (!t) throw new Error('starter ground missing')
+      return t
+    }
+
+    it('not under the ground: a spawn below the surface falls through it', () => {
+      // The creator lifted the starter ground 3 m and never placed a Spawn point: players start at y 1.2, inside it.
+      const lifted = starterCreatorMap()
+      lifted.terrains = [{ ...ground(lifted), pos: [0, 3, 0] }]
+      expect(spawnOnGround(lifted)).toBe(false)
+      expect(spawnOnGround(at(lifted, [0, 4.2, 4]))).toBe(true)
+      // A Spawn point dragged just under flat ground, or far under it.
+      expect(spawnOnGround(at(starterCreatorMap(), [0, 0, 4]))).toBe(true)
+      expect(spawnOnGround(at(starterCreatorMap(), [0, -0.02, 4]))).toBe(false)
+      expect(spawnOnGround(at(starterCreatorMap(), [0, -5, 4]))).toBe(false)
+    })
+
+    it('stands on the ground below the spawn, not on a terrain over it', () => {
+      const map = starterCreatorMap()
+      const base = ground(map)
+      map.terrains = [
+        base,
+        { ...base, id: 'roof', halfExtent: 10, sub: 10, heights: blankHeights(10), pos: [0, 5, 0] },
+      ]
+      expect(spawnOnGround(at(map, [0, 1.2, 4]))).toBe(true)
+      const roofOnly = { ...map, terrains: map.terrains.slice(1) }
+      expect(spawnOnGround(at(roofOnly, [0, 1.2, 4]))).toBe(false)
+    })
+
+    it('measures a turned ground where physics turns it', () => {
+      const turned = starterCreatorMap()
+      turned.terrains = [{ ...ground(turned), rot: [0, Math.PI / 4, 0] }]
+      // The 160 m square turned 45°: its corners lie on the axes, and (75, 75) is past its edge.
+      expect(spawnOnGround(at(turned, [75, 1.2, 75]))).toBe(false)
+      expect(spawnOnGround(at(turned, [110, 1.2, 0]))).toBe(true)
+      expect(spawnOnGround(at(turned, [0, 1.2, 4]))).toBe(true)
+    })
+
+    it('reads sculpted ground on the triangles physics collides with', () => {
+      // One 4 m cell with a saddle: 0 at two corners, 3 at the other two. Across its middle the collision triangles
+      // stand at 3 m, where a smooth blend would say 1.5 m.
+      const sub = 4
+      const h = new Float32Array((sub + 1) ** 2)
+      h[2 * (sub + 1) + 3] = 3
+      h[3 * (sub + 1) + 2] = 3
+      const saddle = starterCreatorMap()
+      saddle.terrains = [{ ...ground(saddle), halfExtent: 8, sub, heights: encodeHeights(h) }]
+      expect(spawnOnGround(at(saddle, [2, 1.6, 2]))).toBe(false)
+      expect(spawnOnGround(at(saddle, [2, 3.1, 2]))).toBe(true)
+    })
+
+    it('not inside or under a floor: only a top at or below the spawn holds a player', () => {
+      const raft = { ...emptyMapV2(), statics: [floor([6, 0.5, 6], [20, 0.25, 20])] }
+      expect(spawnOnGround(at(raft, [20, 0.5, 20]))).toBe(true)
+      // At the raft's underside, and inside a 4 m block with the start under the sea line.
+      expect(spawnOnGround(at(raft, [20, 0, 20]))).toBe(false)
+      const block = { ...emptyMapV2(), statics: [floor([6, 4, 6], [20, -1.5, 20])] }
+      expect(spawnOnGround(at(block, [20, -0.45, 20]))).toBe(false)
+      expect(spawnOnGround(at(block, [20, 1.2, 20]))).toBe(true)
+    })
+
+    it('measures a ramp, a log and a ball where they are, not by their reach', () => {
+      // A 4 m board tilted 45° about x: its −z end is high, its +z end low.
+      const ramp = {
+        ...emptyMapV2(),
+        statics: [floor([4, 0.5, 4], [20, 0.25, 20], { rot: [Math.PI / 4, 0, 0] })],
+      }
+      expect(spawnOnGround(at(ramp, [20, 3, 18.6]))).toBe(true)
+      expect(spawnOnGround(at(ramp, [20, 1, 21]))).toBe(true)
+      expect(spawnOnGround(at(ramp, [20, -0.4, 21.9]))).toBe(false)
+      expect(spawnOnGround(at(ramp, [20, 1.5, 18.6]))).toBe(false)
+      expect(spawnOnGround(at(ramp, [20, 4, 21.9]))).toBe(false)
+      const log = {
+        ...emptyMapV2(),
+        statics: [
+          {
+            ...floor([1, 1, 1], [20, 0.3, 20], { rot: [0, 0, Math.PI / 2] }),
+            shape: { type: 'cylinder' as const, radius: 0.8, height: 8 },
+          },
+        ],
+      }
+      expect(spawnOnGround(at(log, [20, 2, 20]))).toBe(true)
+      expect(spawnOnGround(at(log, [20, 2, 21]))).toBe(false)
+      const ball = {
+        ...emptyMapV2(),
+        statics: [
+          { ...floor([1, 1, 1], [20, 0.5, 20]), shape: { type: 'sphere' as const, radius: 2 } },
+        ],
+      }
+      expect(spawnOnGround(at(ball, [20, 4, 20]))).toBe(true)
+      expect(spawnOnGround(at(ball, [21.5, -0.3, 20]))).toBe(false)
     })
   })
 })

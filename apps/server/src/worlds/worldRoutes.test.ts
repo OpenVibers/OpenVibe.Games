@@ -348,6 +348,15 @@ describe('/api/worlds', () => {
     // An empty map (no ground at all) is refused the same way.
     expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', emptyMapV2())).status).toBe(200)
     expect((await publish()).body.error).toBe('spawn_not_on_ground')
+    // The starter ground lifted 3 m with no Spawn point placed: players would start inside it and fall through.
+    const lifted = starterCreatorMap()
+    lifted.terrains = lifted.terrains.map((t) => ({
+      ...t,
+      pos: [0, 3, 0] as [number, number, number],
+    }))
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', lifted)).status).toBe(200)
+    expect((await publish()).body.error).toBe('spawn_not_on_ground')
+    expect((await call('GET', `/api/worlds/${id}`, 'kim')).body.status).toBe('draft')
     // Back on the ground, it publishes.
     const dry: MapFileV2 = { ...starterCreatorMap(), spawn: [10, 1, 10] }
     expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', dry)).status).toBe(200)
