@@ -19,7 +19,14 @@ interface World {
   play_url: string
   status?: 'draft' | 'published' | 'hidden'
   edit_url?: string
-  remixed_from?: { id: string; title: string; owner: string; url: string } | null
+  /** `version`: the source's published version that was copied (migration 0025), null when unknown. */
+  remixed_from?: {
+    id: string
+    title: string
+    owner: string
+    url: string
+    version?: number | null
+  } | null
   remixes?: number
   /** 'editor' on a world of someone else's team (migration 0015). */
   role?: 'owner' | 'editor'
@@ -132,7 +139,7 @@ function stats(world: World): string {
   return parts.join(' · ')
 }
 
-/** "Remix of <title> by <owner>", the credit a remix carries (null for an original). */
+/** "Remix of <title> (version N) by <owner>", the credit a remix carries (null for an original). */
 function credit(world: World): HTMLElement | null {
   const from = world.remixed_from
   if (!from) return null
@@ -141,7 +148,7 @@ function credit(world: World): HTMLElement | null {
     { className: 'by' },
     document.createTextNode('Remix of '),
     link(from.title || 'a world', from.url, false, 'inline'),
-    document.createTextNode(` by ${from.owner}`),
+    document.createTextNode(`${from.version ? ` (version ${from.version})` : ''} by ${from.owner}`),
   )
 }
 
