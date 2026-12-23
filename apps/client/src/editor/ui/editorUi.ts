@@ -325,7 +325,8 @@ export function createEditorUi(opts: EditorUiOptions): EditorUi {
     }
   })
   saveController.onChange(() => refreshStatus())
-  showDockTab(workspace.dockTab)
+  // A tab kept from another map may not exist here (Versions is in creator worlds only).
+  showDockTab(workspace.dockTab in shell.dockPanels ? workspace.dockTab : 'assets')
 
   return {
     refreshAll,
