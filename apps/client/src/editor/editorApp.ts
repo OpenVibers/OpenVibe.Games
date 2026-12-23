@@ -1037,6 +1037,12 @@ export async function bootEditor(): Promise<void> {
     placement.resetYaw()
     refreshPivot()
     ui.refreshTools()
+    // The brush row of the terrain and paint tools takes its height from the
+    // canvas. The ResizeObserver below catches that only after the next frame
+    // has drawn and been picked at the old size, so the first stroke after a
+    // tool change could aim at one pixel and land on another. Resizing here
+    // keeps the render buffer and picking on the canvas the user now sees.
+    engine.resize()
     refreshVisuals()
   })
 

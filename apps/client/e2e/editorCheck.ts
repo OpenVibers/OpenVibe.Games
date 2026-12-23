@@ -1738,8 +1738,26 @@ section('W. Painting imported models')
         second,
       })
 
-      // Paint the FIRST instance only.
-      await probeOf(pg, (p) => p.setToolByName('paint'))
+      // Paint the FIRST instance only. Choosing Paint opens the brush row,
+      // which shortens the canvas; the render buffer (and so every pick and
+      // projection) must follow in the same task, not a frame later, or the
+      // stroke below is aimed with one size and lands with another.
+      const sizing = await probeOf(pg, (p) => {
+        const canvas = document.getElementById('game') as HTMLCanvasElement
+        const cssBefore = [canvas.clientWidth, canvas.clientHeight]
+        p.setToolByName('paint')
+        return {
+          cssBefore,
+          css: [canvas.clientWidth, canvas.clientHeight],
+          buffer: [canvas.width, canvas.height],
+        }
+      })
+      ok(
+        'choosing Paint resizes the drawing buffer with the canvas at once',
+        sizing.css[1] !== sizing.cssBefore[1] &&
+          Math.abs(sizing.buffer[0] / sizing.buffer[1] - sizing.css[0] / sizing.css[1]) < 0.01,
+        sizing,
+      )
       await probeOf(pg, (p) => p.setPaintTexture('wood_planks'))
       await pg.waitForTimeout(200)
       const at = (await probeArgs(
@@ -1816,9 +1834,8 @@ section('W. Painting imported models')
         bare,
       )) as [number, number]
       // The pointer must really reach the UV-less model before anything is painted
-      // on it. The scene is still settling after the placement - the camera moves
-      // to the new object and the mesh arrives a moment later - and until the
-      // pointer hits the model the stroke is recorded nowhere at all. So the
+      // on it. Until the model has arrived and the pointer hits it, the stroke
+      // is recorded nowhere at all on the model. So the
       // projection is taken again and again until the model answers the pick, and
       // the stroke is put on a pixel where only this model stands.
       let paintAt: [number, number] = bareAt
