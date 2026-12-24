@@ -60,7 +60,8 @@ async function writeLedger(
 /**
  * The player's save, created on first visit. A signed-in player who still carries a guest token on this browser
  * first takes over that guest's save when they have none of their own. `source` and `campaign` (an ad link's
- * src and c) are kept only on the first visit.
+ * src and c) are kept only on the first visit. `forgetCampaign` (the browser opted out of tracking) removes the ones
+ * an earlier visit kept, on the player's save and on this browser's guest save alike.
  */
 export async function openSave(
   db: Db,
@@ -72,10 +73,21 @@ export async function openSave(
     guestKey?: string | null
     source?: string | null
     campaign?: string | null
+    forgetCampaign?: boolean
   },
 ): Promise<SaveView> {
   return db.tx(async () => {
     if (opts.guestKey && IDENTITY.test(key)) await moveCasualSaves(db, opts.guestKey, key)
+    if (opts.forgetCampaign) {
+      const keys = sql.join(
+        [key, opts.guestKey].filter((k): k is string => !!k).map((k) => sql`${k}`),
+        sql`, `,
+      )
+      await db.exec(sql`
+        UPDATE casual_saves SET source = NULL, campaign = NULL
+        WHERE game_id = ${pack.id} AND account_key IN (${keys}) AND (source IS NOT NULL OR campaign IS NOT NULL)
+      `)
+    }
     const row = await db.maybe<{ state: PlayerState; version: number; player_name: string | null }>(
       sql`SELECT state, version, player_name FROM casual_saves WHERE game_id = ${pack.id} AND account_key = ${key} FOR UPDATE`,
     )
