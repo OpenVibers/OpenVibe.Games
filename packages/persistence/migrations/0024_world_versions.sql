@@ -14,12 +14,3 @@ CREATE TABLE IF NOT EXISTS creator_world_versions (
     published_at bigint NOT NULL,
     PRIMARY KEY (world_id, version)
 );
--- A world already published before this migration keeps the map players have now as version 1, so its first save
--- afterwards becomes version 2 and the public baseline stays restorable. Running it again changes nothing.
-INSERT INTO creator_world_versions (world_id, version, revision, title, map, published_at)
-SELECT id, 1, revision, title, map, GREATEST(published_at, updated_at) FROM creator_worlds
-WHERE status = 'published' AND version = 0
-ON CONFLICT (world_id, version) DO NOTHING;
-UPDATE creator_worlds w SET version = 1
-WHERE w.status = 'published' AND w.version = 0
-  AND EXISTS (SELECT 1 FROM creator_world_versions v WHERE v.world_id = w.id AND v.version = 1);
