@@ -1766,8 +1766,21 @@ section('W. Painting imported models')
         second,
       })
 
-      // Paint the FIRST instance only.
-      await probeOf(pg, (p) => p.setToolByName('paint'))
+      // Paint the FIRST instance only. Arming the brush shows its row beside
+      // the canvas, so the canvas gets shorter; the drawing buffer has to
+      // follow in the same task. Left to the ResizeObserver it caught up a
+      // frame later, more than a second under software GL, and every screen
+      // point measured before that (the pointer below) then hit the floor.
+      const armed = await probeOf(pg, (p) => {
+        p.setToolByName('paint')
+        const c = document.getElementById('game') as HTMLCanvasElement
+        return { buffer: [c.width, c.height], canvas: [c.clientWidth, c.clientHeight] }
+      })
+      ok(
+        'arming the brush resizes the drawing buffer with the canvas at once',
+        armed.buffer[0] === armed.canvas[0] && armed.buffer[1] === armed.canvas[1],
+        armed,
+      )
       await probeOf(pg, (p) => p.setPaintTexture('wood_planks'))
       await pg.waitForTimeout(200)
       const at = (await probeArgs(

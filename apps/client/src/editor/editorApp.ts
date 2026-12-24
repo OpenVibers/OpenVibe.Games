@@ -1038,6 +1038,13 @@ export async function bootEditor(): Promise<void> {
     placement.resetYaw()
     refreshPivot()
     ui.refreshTools()
+    // The brush row shows or hides with the tool, and it sits beside the
+    // canvas, so the canvas has just changed height. The ResizeObserver below
+    // only reports that on the next rendered frame, which under software GL
+    // is a second or more away; until then the drawing buffer keeps the old
+    // height, and a point aimed at an object lands somewhere else once it
+    // catches up. Follow the canvas now, in the same task.
+    engine.resize()
     refreshVisuals()
   })
 
