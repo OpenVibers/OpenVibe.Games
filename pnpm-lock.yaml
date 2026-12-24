@@ -131,13 +131,13 @@ importers:
         version: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.467.0.tar.gz
       openvibe-publishing:
         specifier: https://codeload.github.com/OpenVibers/OpenVibe.Publishing/tar.gz/refs/tags/v1.7.0
-        version: https://codeload.github.com/OpenVibers/OpenVibe.Publishing/tar.gz/refs/tags/v1.7.0(openvibe-sdk@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.226.0.tar.gz(@electric-sql/pglite@0.5.8)(iovalkey@0.4.0)(pg@8.23.0))(openvibe-shared@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.466.0.tar.gz)
+        version: https://codeload.github.com/OpenVibers/OpenVibe.Publishing/tar.gz/refs/tags/v1.7.0(openvibe-sdk@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.226.0.tar.gz(@electric-sql/pglite@0.5.8)(iovalkey@0.4.0)(pg@8.23.0))(openvibe-shared@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.502.0.tar.gz)
       openvibe-sdk:
         specifier: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.226.0.tar.gz
         version: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.226.0.tar.gz(@electric-sql/pglite@0.5.8)(iovalkey@0.4.0)(pg@8.23.0)
       openvibe-shared:
-        specifier: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.466.0.tar.gz
-        version: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.466.0.tar.gz
+        specifier: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.502.0.tar.gz
+        version: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.502.0.tar.gz
       pg:
         specifier: ^8.23.0
         version: 8.23.0
@@ -1475,9 +1475,9 @@ packages:
       pg:
         optional: true
 
-  openvibe-shared@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.466.0.tar.gz:
-    resolution: {tarball: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.466.0.tar.gz}
-    version: 4.466.0
+  openvibe-shared@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.502.0.tar.gz:
+    resolution: {tarball: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.502.0.tar.gz}
+    version: 4.502.0
     hasBin: true
 
   optionator@0.9.4:
@@ -1672,6 +1672,10 @@ packages:
   strip-json-comments@3.1.1:
     resolution: {integrity: sha512-6fPc+R4ihwqP6N/aIv2f1gMH8lOVtWQHoqC4yK6oSDVVocumAsfCqjkXnqiYMhmMwS/mEHLp7Vehlt3ql6lEig==}
     engines: {node: '>=8'}
+
+  structured-headers@2.1.1:
+    resolution: {integrity: sha512-Ub9mpW7mtzUC7yM7Vrl+CwvHvXa4WhKWROUM9YKmkOsI55dMSg2rhiA7Q5vwRixQk1ndQ2m8YiM6YhO+GJn9LQ==}
+    engines: {node: '>=18', npm: '>=6'}
 
   supports-color@7.2.0:
     resolution: {integrity: sha512-qpCAvRl9stuOHveKsn7HncJRvv501qIacKzQlO/+Lwxc9+0q2wLyv4Dfvt80/DPn2pqOBsJdDiogXGR9+OvwRw==}
@@ -2998,11 +3002,11 @@ snapshots:
       ajv: 8.20.0
       ajv-formats: 3.0.1(ajv@8.20.0)
 
-  openvibe-publishing@https://codeload.github.com/OpenVibers/OpenVibe.Publishing/tar.gz/refs/tags/v1.7.0(openvibe-sdk@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.226.0.tar.gz(@electric-sql/pglite@0.5.8)(iovalkey@0.4.0)(pg@8.23.0))(openvibe-shared@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.466.0.tar.gz):
+  openvibe-publishing@https://codeload.github.com/OpenVibers/OpenVibe.Publishing/tar.gz/refs/tags/v1.7.0(openvibe-sdk@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.226.0.tar.gz(@electric-sql/pglite@0.5.8)(iovalkey@0.4.0)(pg@8.23.0))(openvibe-shared@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.502.0.tar.gz):
     dependencies:
       openvibe-sdk: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.226.0.tar.gz(@electric-sql/pglite@0.5.8)(iovalkey@0.4.0)(pg@8.23.0)
     optionalDependencies:
-      openvibe-shared: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.466.0.tar.gz
+      openvibe-shared: https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.502.0.tar.gz
 
   openvibe-sdk@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.226.0.tar.gz(@electric-sql/pglite@0.5.8)(iovalkey@0.4.0)(pg@8.23.0):
     optionalDependencies:
@@ -3010,11 +3014,14 @@ snapshots:
       iovalkey: 0.4.0
       pg: 8.23.0
 
-  openvibe-shared@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.466.0.tar.gz:
+  openvibe-shared@https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.502.0.tar.gz:
     dependencies:
       clean-css: 5.3.3
+      htmlparser2: 10.1.0
       jsonwebtoken: 9.0.3
       linkedom: 0.18.14
+      saxes: 6.0.0
+      structured-headers: 2.1.1
       terser: 5.51.2
     transitivePeerDependencies:
       - canvas
@@ -3207,6 +3214,8 @@ snapshots:
   std-env@4.3.0: {}
 
   strip-json-comments@3.1.1: {}
+
+  structured-headers@2.1.1: {}
 
   supports-color@7.2.0:
     dependencies:
