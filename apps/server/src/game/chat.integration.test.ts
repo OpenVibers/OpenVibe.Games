@@ -148,6 +148,8 @@ async function seedRun(accountKey: string, playerName: string, timeMs: number, c
     finishFrac: 0.5,
     fails: 0,
     createdAt,
+    runtime: 'openvibe-browser',
+    mapDigest: null,
   }
   await records.record(run)
 }

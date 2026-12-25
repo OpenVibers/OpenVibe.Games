@@ -63,6 +63,7 @@ const world = (id: string, plays: number, publishedAt: number): CreatorWorld => 
   remixedFrom: null,
   remixes: 0,
   view: '3d',
+  version: 1,
 })
 
 describe('the home page live sections', () => {

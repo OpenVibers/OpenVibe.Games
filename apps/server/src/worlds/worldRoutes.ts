@@ -6,6 +6,7 @@ import {
   CREATOR_WORLD_ID,
   creatorMapIssues,
   creatorScriptsOf,
+  spawnOnGround,
   starterCreatorMap,
   parseMapFile,
   type MapFileV2,
@@ -43,6 +44,10 @@ import type { WorldSharing } from './sharing.js'
  *   GET    /api/worlds/:id/map        its map document, ETag = revision
  *   PUT    /api/worlds/:id/map        the owner saves (If-Match: revision); a running world reloads at once
  *   PATCH  /api/worlds/:id            { title?, summary?, status?, view? } owner: draft|published, 3d|top; staff: hidden|published
+ *   GET    /api/worlds/:id/versions   its kept published versions, newest first (whoever may see the world)
+ *   POST   /api/worlds/:id/versions/:n/restore   the owner puts version n's map and scripts back (If-Match: revision,
+ *                                        required); a running world reloads the map at once, or restarts when the
+ *                                        scripts changed; unkept draft work is never overwritten
  *   DELETE /api/worlds/:id            the owner or games staff
  */
 
@@ -153,11 +158,15 @@ function publicView(world: CreatorWorld, online: number) {
           title: world.remixedFrom.title,
           owner: world.remixedFrom.owner,
           url: `/worlds/${world.remixedFrom.id}`,
+          // The source's published version that was copied (migration 0025); null when unknown.
+          version: world.remixedFrom.version,
         }
       : null,
     remixes: world.remixes,
     // '3d' (first person) or 'top' (straight down on the player, a 2D view; migration 0017).
     view: world.view,
+    // The published version players get (migration 0024); 0 before the first publication.
+    version: world.version,
   }
 }
 
@@ -371,19 +380,26 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const stored = await opts.store.map((source as CreatorWorld).id)
       if (!stored) fail(404, 'not_found')
       const src = source as CreatorWorld
+      const copied = stored as { map: unknown; revision: string }
+      // The credit names the published version copied: a published world's map is its newest version (each save
+      // while published makes one), so it is that number unless the map changed between the two reads.
+      const version =
+        src.status === 'published' && src.version > 0 && copied.revision === src.revision
+          ? src.version
+          : null
       const world = await opts.store.create({
         ownerSubject: user.subjectId,
         ownerName: user.name,
         title: `${src.title.slice(0, TITLE_MAX - 8).trimEnd()} (remix)`,
         summary: src.summary,
-        map: (stored as { map: unknown }).map,
+        map: copied.map,
         now: now(),
-        remixedFrom: { id: src.id, title: src.title, owner: src.ownerName },
+        remixedFrom: { id: src.id, title: src.title, owner: src.ownerName, version },
         view: src.view,
       })
       await opts.sharing?.register(world).catch((err) => opts.log.warn('remix share row not registered', { world: world.id, error: String(err?.message ?? err) }))
       if (!own) await opts.store.countRemix(src.id)
-      opts.log.info('creator world remixed', { world: world.id, from: src.id })
+      opts.log.info('creator world remixed', { world: world.id, from: src.id, version })
       send(res, 201, ownerView(world, 0))
       return
     }
@@ -510,10 +526,79 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       fail(404, 'not_found')
     }
 
-    const match = /^\/api\/worlds\/([^/]+)(\/map)?$/.exec(path)
+    const match = /^\/api\/worlds\/([^/]+)(\/map|\/versions(?:\/(\d{1,6})\/restore)?)?$/.exec(path)
     if (!match) fail(404, 'not_found')
     const id = match?.[1] ?? ''
-    const isMap = match?.[2] === '/map'
+    const sub = match?.[2]
+    const isMap = sub === '/map'
+
+    if (sub === '/versions' && method === 'GET') {
+      const user = await caller(req)
+      if (!user && !(await limited('publicRead', req, res, `ip:${opts.address(req)}`))) return
+      const world = await visible(id, user)
+      const versions = await opts.store.versions(id)
+      send(res, 200, {
+        version: world.version,
+        versions: versions.map((v) => ({
+          version: v.version,
+          title: v.title,
+          revision: v.revision,
+          published_at: new Date(v.publishedAt).toISOString(),
+          // The scripts that ran with it (id and version, never their source); null when it was kept before they
+          // were recorded.
+          scripts: v.scripts,
+          // What players get now: the newest version, while the world is published.
+          live: world.status === 'published' && v.version === world.version,
+        })),
+      })
+      return
+    }
+
+    if (match?.[3] && method === 'POST') {
+      const user = await signedIn(req)
+      const world = CREATOR_WORLD_ID.test(id) ? await opts.store.get(id) : null
+      if (!world || world.ownerSubject !== user.subjectId) return fail(404, 'world_not_found')
+      if (!(await opts.limits.worldWrite(req, res, `world:${user.subjectId}`))) return
+      // The owner restores what they saw: the map's revision is required, so a stale page cannot replace newer work.
+      const ifMatch = parseIfMatch(req.headers['if-match'])
+      if (!ifMatch)
+        return fail(428, 'revision_required', {
+          detail: 'Send If-Match with the map revision you are replacing.',
+          revision: world.revision,
+        })
+      const version = Number(match[3])
+      const result = await opts.store.restoreVersion(id, version, ifMatch, now())
+      if (!result) return fail(404, 'version_not_found')
+      if (result === 'conflict') {
+        const current = await opts.store.get(id)
+        return fail(409, 'stale_revision', current ? { revision: current.revision } : {})
+      }
+      if (result === 'draft_not_kept')
+        return fail(409, 'draft_not_kept', {
+          detail:
+            'The world has changes to its map or scripts that are not a kept version. Publish them, or keep a copy, before putting a version back.',
+          revision: world.revision,
+        })
+      const restored = result.world
+      // Its scripts came back too: a running world says so and stops, and the next join runs the map and scripts of
+      // that version together. Only the map changed: the running world reloads it at once. Putting back the map and
+      // scripts the world has already changes nothing: no new version, no reload.
+      if (result.scriptsChanged) await opts.host.scriptsChanged(id)
+      else if (restored.revision !== world.revision) {
+        const stored = await opts.store.map(id)
+        if (stored) opts.host.applyMap(id, stored.map as MapFileV2)
+      }
+      if (result.scriptsChanged || restored.revision !== world.revision)
+        opts.log.info('creator world version restored', {
+          world: id,
+          version,
+          now: restored.version,
+          scripts: result.scriptsChanged,
+        })
+      send(res, 200, ownerView(restored, online(id)), { etag: `"${restored.revision}"` })
+      return
+    }
+    if (sub && !isMap) fail(405, 'method_not_allowed')
 
     if (isMap && method === 'GET') {
       const user = await caller(req)
@@ -619,6 +704,17 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
             })
         }
         patch.status = status as CreatorWorldStatus
+        // The owner's first step from draft to public: a world whose players would start in the water stays a draft.
+        // Staff putting back a world they took down, and publishing again, pass as before.
+        if (mine && status === 'published' && world.status === 'draft') {
+          const stored = await opts.store.map(id)
+          const parsed = parseMapFile(stored?.map ?? null)
+          if (!parsed.ok || !spawnOnGround(parsed.map))
+            fail(422, 'spawn_not_on_ground', {
+              detail:
+                'Players would start in the water. Open the editor, put the Spawn point on ground, save, then publish.',
+            })
+        }
       }
       const updated = await withEvents(async (enqueue, t) => {
         const next = await opts.store.update(id, patch, now())

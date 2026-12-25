@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { emptyMapV2, type MapFileV2 } from '@openvibe/content'
+import { emptyMapV2, starterCreatorMap, type MapFileV2 } from '@openvibe/content'
 import { createCreatorWorldStore, type CreatorWorld } from '@openvibe/persistence'
 import { openTestDb } from '@openvibe/persistence/testing'
 import { createConsoleLogger } from '@openvibe/shared'
@@ -199,6 +199,156 @@ describe('/api/worlds', () => {
     expect(list.body.worlds).toEqual([])
   })
 
+  it('keeps each published map as a numbered version anyone can list and only the owner can put back', async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon base' })).body.id)
+    const first: MapFileV2 = { ...starterCreatorMap(), spawn: [1, 1, 1] }
+    const second: MapFileV2 = { ...starterCreatorMap(), spawn: [2, 1, 2] }
+    // A draft's saves are not versions.
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', first)).status).toBe(200)
+    expect((await call('GET', `/api/worlds/${id}/versions`, 'kim')).body).toEqual({
+      version: 0,
+      versions: [],
+    })
+    expect((await call('GET', `/api/worlds/${id}/versions`, 'lee')).status).toBe(404)
+    // Publishing is version 1, a save while published is 2; publishing the same map again adds none.
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', second)
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    const listed = await call('GET', `/api/worlds/${id}/versions`)
+    expect(listed.body).toMatchObject({
+      version: 2,
+      versions: [
+        { version: 2, title: 'Moon base', live: true },
+        { version: 1, title: 'Moon base', live: false },
+      ],
+    })
+    expect((await call('GET', `/api/worlds/${id}`)).body.version).toBe(2)
+    // Only the owner restores, and only a kept version.
+    const path = `/api/worlds/${id}/versions/1/restore`
+    expect((await call('POST', path)).status).toBe(401)
+    expect((await call('POST', path, 'lee')).status).toBe(404)
+    const etag = String((await call('GET', `/api/worlds/${id}/map`, 'kim')).etag)
+    const ifMatch = { 'if-match': etag }
+    expect(
+      (await call('POST', `/api/worlds/${id}/versions/9/restore`, 'kim', undefined, ifMatch)).body
+        .error,
+    ).toBe('version_not_found')
+    expect((await call('DELETE', `/api/worlds/${id}/versions`, 'kim')).status).toBe(405)
+    // The revision the owner replaces is required.
+    const bare = await call('POST', path, 'kim')
+    expect(bare.status).toBe(428)
+    expect(bare.body.error).toBe('revision_required')
+    const applied = calls.applied.length
+    // Putting back the version the world has now changes nothing: same version, same ETag, no reload.
+    const same = await call(
+      'POST',
+      `/api/worlds/${id}/versions/2/restore`,
+      'kim',
+      undefined,
+      ifMatch,
+    )
+    expect(same.status).toBe(200)
+    expect(same.body).toMatchObject({ version: 2 })
+    expect(same.etag).toBe(etag)
+    expect(calls.applied.length).toBe(applied)
+    const restored = await call('POST', path, 'kim', undefined, ifMatch)
+    expect(restored.status).toBe(200)
+    expect(restored.body).toMatchObject({ version: 3, status: 'published' })
+    expect(restored.etag).not.toBe(etag)
+    // The page that restored once is stale now.
+    const stale = await call('POST', path, 'kim', undefined, ifMatch)
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({
+      error: 'stale_revision',
+      revision: restored.etag?.replace(/"/g, ''),
+    })
+    // The running world gets it at once, and the put-back map is the newest version.
+    expect(calls.applied.length).toBe(applied + 1)
+    expect((await call('GET', `/api/worlds/${id}/map`)).body.spawn).toEqual([1, 1, 1])
+    const after = (await call('GET', `/api/worlds/${id}/versions`)).body.versions as {
+      version: number
+      live: boolean
+    }[]
+    expect(after.map((v) => [v.version, v.live])).toEqual([
+      [3, true],
+      [2, false],
+      [1, false],
+    ])
+  })
+
+  it('never puts a version over an unpublished draft, with a stale or the current revision', async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Draft base' })).body.id)
+    // Published on ground: a first publish of a map that would drop players in the water stays a draft.
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', { ...starterCreatorMap(), spawn: [5, 1, 5] })
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(
+      200,
+    )
+    const published = String((await call('GET', `/api/worlds/${id}/map`, 'kim')).etag)
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })
+    const draft = await call('PUT', `/api/worlds/${id}/map`, 'kim', {
+      ...emptyMapV2(),
+      spawn: [77, 1, 77],
+    })
+    const applied = calls.applied.length
+    const path = `/api/worlds/${id}/versions/1/restore`
+    const stale = await call('POST', path, 'kim', undefined, { 'if-match': published })
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ error: 'stale_revision', revision: draft.body.revision })
+    const current = await call('POST', path, 'kim', undefined, { 'if-match': String(draft.etag) })
+    expect(current.status).toBe(409)
+    expect(current.body.error).toBe('draft_not_kept')
+    // The draft is untouched and the running world was not reloaded.
+    const map = await call('GET', `/api/worlds/${id}/map`, 'kim')
+    expect(map.body.spawn).toEqual([77, 1, 77])
+    expect(map.etag).toBe(draft.etag)
+    expect(calls.applied.length).toBe(applied)
+  })
+
+  it("puts a version's scripts back with it, and a running world restarts to run them", async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Scripted' })).body.id)
+    const hello = {
+      format: 'games-quickjs@1',
+      id: 'hello',
+      version: '1.0.0',
+      entry: 'main.js',
+      source: 'function onPlayerJoin(e) { game.emit("hi", {}) }',
+      capabilities: ['world.emit'],
+      hooks: ['onPlayerJoin'],
+    }
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    // A published world's script save is its next version, and the list names each version's scripts.
+    expect((await call('PUT', `/api/worlds/${id}/scripts`, 'kim', { scripts: [hello] })).status).toBe(200)
+    const listed = (await call('GET', `/api/worlds/${id}/versions`)).body.versions as {
+      version: number
+      scripts: unknown
+    }[]
+    expect(listed.map((v) => [v.version, v.scripts])).toEqual([
+      [2, [{ id: 'hello', version: '1.0.0' }]],
+      [1, []],
+    ])
+    // Version 1 had none: putting it back takes the script out and restarts the world instead of reloading its map.
+    const restarts = calls.scripts.length
+    const applied = calls.applied.length
+    const seen = String((await call('GET', `/api/worlds/${id}/map`, 'kim')).etag)
+    const restored = await call('POST', `/api/worlds/${id}/versions/1/restore`, 'kim', undefined, {
+      'if-match': seen,
+    })
+    expect(restored.body).toMatchObject({ version: 3 })
+    expect(calls.scripts.slice(restarts)).toEqual([id])
+    expect(calls.applied.length).toBe(applied)
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([])
+    // Version 2 again: the script comes back.
+    await call('POST', `/api/worlds/${id}/versions/2/restore`, 'kim', undefined, {
+      'if-match': String(restored.etag),
+    })
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([hello])
+    expect(calls.scripts.slice(restarts)).toEqual([id, id])
+  })
+
   it('builds a world as a team: an invite link adds editors who save its map and scripts; the owner keeps the rest', async () => {
     const { call, store } = await setup(2)
     const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Team base' })).body.id)
@@ -323,6 +473,40 @@ describe('/api/worlds', () => {
     ).toEqual([])
   })
 
+  it('keeps a world whose players would start in the water a draft, and says how to fix it', async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Sea' })).body.id)
+    const publish = () => call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    // The new world's own starter ground, then the same ground with the spawn walked off its edge.
+    const wet: MapFileV2 = { ...starterCreatorMap(), spawn: [95, 1, 0] }
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', wet)).status).toBe(200)
+    const refused = await publish()
+    expect(refused.status).toBe(422)
+    expect(refused.body).toMatchObject({ error: 'spawn_not_on_ground' })
+    expect(String(refused.body.detail)).toContain('Spawn point')
+    expect((await call('GET', `/api/worlds/${id}`, 'kim')).body.status).toBe('draft')
+    expect((await call('GET', '/api/worlds')).body.worlds).toEqual([])
+    expect(calls.events).toEqual([])
+    expect(calls.changed).toEqual([])
+    // An empty map (no ground at all) is refused the same way.
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', emptyMapV2())).status).toBe(200)
+    expect((await publish()).body.error).toBe('spawn_not_on_ground')
+    // The starter ground lifted 3 m with no Spawn point placed: players would start inside it and fall through.
+    const lifted = starterCreatorMap()
+    lifted.terrains = lifted.terrains.map((t) => ({
+      ...t,
+      pos: [0, 3, 0] as [number, number, number],
+    }))
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', lifted)).status).toBe(200)
+    expect((await publish()).body.error).toBe('spawn_not_on_ground')
+    expect((await call('GET', `/api/worlds/${id}`, 'kim')).body.status).toBe('draft')
+    // Back on the ground, it publishes.
+    const dry: MapFileV2 = { ...starterCreatorMap(), spawn: [10, 1, 10] }
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', dry)).status).toBe(200)
+    expect((await publish()).status).toBe(200)
+    expect(calls.events.map((e) => e.event_type)).toEqual(['games.world.published'])
+  })
+
   it('makes a new world on starter ground, not an empty map', async () => {
     const { call } = await setup(2)
     const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Fresh' })).body.id)
@@ -358,7 +542,7 @@ describe('/api/worlds', () => {
     })
     const id = String(made.body.id)
     const map = await call('GET', `/api/worlds/${id}/map`, 'kim')
-    const next: MapFileV2 = { ...emptyMapV2(), spawn: [7, 1, 7] }
+    const next: MapFileV2 = { ...starterCreatorMap(), spawn: [7, 1, 7] }
     await call('PUT', `/api/worlds/${id}/map`, 'kim', next, { 'if-match': map.etag ?? '' })
 
     // Signed in only, and never someone else's draft.
@@ -400,6 +584,44 @@ describe('/api/worlds', () => {
     expect(full.body.error).toBe('world_limit')
   })
 
+  it("names the source's published version in a remix's credit, and keeps it when the source moves on", async () => {
+    const { call } = await setup(3)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon base' })).body.id)
+    expect(
+      (await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).body.version,
+    ).toBe(1)
+    const first = await call('POST', `/api/worlds/${id}/remix`, 'lee')
+    expect(first.body.remixed_from).toEqual({
+      id,
+      title: 'Moon base',
+      owner: 'kim',
+      url: `/worlds/${id}`,
+      version: 1,
+    })
+    const firstId = String(first.body.id)
+
+    // The owner saves while published: version 2. A new remix credits 2, the first one still says 1.
+    const map = await call('GET', `/api/worlds/${id}/map`, 'kim')
+    const next: MapFileV2 = { ...emptyMapV2(), spawn: [5, 1, 5] }
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', next, { 'if-match': map.etag ?? '' })
+    expect((await call('GET', `/api/worlds/${id}`)).body.version).toBe(2)
+    const second = await call('POST', `/api/worlds/${id}/remix`, 'lee')
+    expect(second.body.remixed_from).toMatchObject({ id, version: 2 })
+    expect((await call('GET', `/api/worlds/${firstId}`, 'lee')).body.remixed_from).toMatchObject({
+      id,
+      version: 1,
+    })
+
+    // The owner's copy of a world taken back to a draft and changed names no version: that map was never published.
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })
+    const draft = await call('GET', `/api/worlds/${id}/map`, 'kim')
+    const changed: MapFileV2 = { ...next, spawn: [3, 1, 3] }
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', changed, { 'if-match': draft.etag ?? '' })
+    const own = await call('POST', `/api/worlds/${id}/remix`, 'kim')
+    expect(own.status).toBe(201)
+    expect(own.body.remixed_from).toMatchObject({ id, version: null })
+  })
+
   it('lets a signed-in person make, save, publish and delete a world; staff take one down', async () => {
     const { call, calls } = await setup()
     expect((await call('POST', '/api/worlds', undefined, { title: 'x' })).status).toBe(401)
@@ -435,7 +657,7 @@ describe('/api/worlds', () => {
     const refused = await call('PUT', `/api/worlds/${id}/map`, 'kim', uploads)
     expect(refused.status).toBe(422)
     expect(refused.body.issues?.some((i) => i.startsWith('textures:'))).toBe(true)
-    const next: MapFileV2 = { ...emptyMapV2(), spawn: [2, 1, 2] }
+    const next: MapFileV2 = { ...starterCreatorMap(), spawn: [2, 1, 2] }
     const saved = await call('PUT', `/api/worlds/${id}/map`, 'kim', next, {
       'if-match': `W/${map.etag ?? ''}`,
     })

@@ -25,12 +25,39 @@ export interface CreatorWorld {
   createdAt: number
   updatedAt: number
   publishedAt: number | null
-  /** The world this one was remixed from, as it was then (migration 0013); null for an original. */
-  remixedFrom: { id: string; title: string; owner: string } | null
+  /**
+   * The world this one was remixed from, as it was then (migration 0013); null for an original. `version` is the
+   * source's published version that was copied (migration 0025), null when unknown.
+   */
+  remixedFrom: { id: string; title: string; owner: string; version: number | null } | null
   /** How often other people remixed this world. */
   remixes: number
   view: CreatorWorldView
+  /** The newest published version's number (migration 0024); 0 for a world never published. */
+  version: number
 }
+
+/** One published version of a world: the map players got from `publishedAt` on. */
+export interface CreatorWorldVersion {
+  version: number
+  revision: string
+  title: string
+  publishedAt: number
+  /**
+   * The scripts players ran with this version (each one's id and version; migration 0032), or null for a version kept
+   * before scripts were recorded.
+   */
+  scripts: { id: string; version: string }[] | null
+}
+
+/** What putting a version back did: the world as it is now, and whether its scripts changed with it. */
+export interface RestoredWorldVersion {
+  world: CreatorWorld
+  scriptsChanged: boolean
+}
+
+/** How many published versions each world keeps (a map is at most 2 MB). */
+export const WORLD_VERSIONS_KEPT = 10
 
 interface Row {
   id: string
@@ -47,11 +74,13 @@ interface Row {
   remixed_from: string | null
   remixed_from_title: string | null
   remixed_from_owner: string | null
+  remixed_from_version: number | string | null
   remixes: number | string | null
   view: CreatorWorldView | null
+  version: number | string | null
 }
 
-const COLUMNS = sql`id, owner_subject, owner_name, title, summary, status, revision, plays, created_at, updated_at, published_at, remixed_from, remixed_from_title, remixed_from_owner, remixes, view`
+const COLUMNS = sql`id, owner_subject, owner_name, title, summary, status, revision, plays, created_at, updated_at, published_at, remixed_from, remixed_from_title, remixed_from_owner, remixed_from_version, remixes, view, version`
 
 function fromRow(row: Row): CreatorWorld {
   return {
@@ -71,11 +100,51 @@ function fromRow(row: Row): CreatorWorld {
           id: row.remixed_from,
           title: row.remixed_from_title ?? '',
           owner: row.remixed_from_owner ?? '',
+          version: row.remixed_from_version === null ? null : Number(row.remixed_from_version),
         }
       : null,
     remixes: Number(row.remixes ?? 0),
     view: row.view === 'top' ? 'top' : '3d',
+    version: Number(row.version ?? 0),
   }
+}
+
+/**
+ * A newest version kept before scripts were recorded (migration 0032) gets the world's scripts as they are now, while
+ * the world is published: they are the ones players run with it. An unpublished world's scripts are the owner's draft,
+ * not what players had, so its versions stay as they were kept (a later publication cuts the draft as a new version).
+ * Call inside a transaction before the world's scripts change, so a later put back of that version brings them back
+ * instead of leaving the new ones in place.
+ */
+async function recordLiveScripts(db: Db, id: string): Promise<void> {
+  await db.exec(sql`
+    UPDATE creator_world_versions v SET scripts = w.scripts FROM creator_worlds w
+    WHERE w.id = ${id} AND w.status = 'published' AND v.world_id = w.id AND v.version = w.version
+      AND v.scripts IS NULL
+  `)
+}
+
+/**
+ * When a published world's map or scripts are not its newest version yet, keeps them as the next one and drops
+ * versions beyond WORLD_VERSIONS_KEPT. The maps are compared as jsonb (by content, not by key order or revision), so
+ * publishing the same map and scripts again is no new version and evicts nothing. Call inside the transaction that
+ * changed the world.
+ */
+async function cutVersion(db: Db, id: string, now: number): Promise<void> {
+  const cut = await db.maybe<{ version: number }>(sql`
+    INSERT INTO creator_world_versions (world_id, version, revision, title, map, scripts, published_at)
+    SELECT w.id, w.version + 1, w.revision, w.title, w.map, w.scripts, ${now} FROM creator_worlds w
+    WHERE w.id = ${id} AND w.status = 'published' AND NOT EXISTS (
+      SELECT 1 FROM creator_world_versions v
+      WHERE v.world_id = w.id AND v.version = w.version AND v.map = w.map
+        AND v.scripts = w.scripts)
+    RETURNING version
+  `)
+  if (!cut) return
+  await db.exec(sql`UPDATE creator_worlds SET version = ${cut.version} WHERE id = ${id}`)
+  await db.exec(sql`
+    DELETE FROM creator_world_versions WHERE world_id = ${id} AND version <= ${cut.version - WORLD_VERSIONS_KEPT}
+  `)
 }
 
 /** The revision of a stored map: a hash of the document as it is stored. */
@@ -112,8 +181,8 @@ export interface CreatorWorldStore {
     summary: string
     map: unknown
     now: number
-    /** A remix: the world it copies, as it is now (kept as the credit). */
-    remixedFrom?: { id: string; title: string; owner: string }
+    /** A remix: the world it copies, as it is now (kept as the credit), with the published version copied if any. */
+    remixedFrom?: { id: string; title: string; owner: string; version?: number | null }
     view?: CreatorWorldView
   }): Promise<CreatorWorld>
   get(id: string): Promise<CreatorWorld | null>
@@ -121,7 +190,10 @@ export interface CreatorWorldStore {
   map(id: string): Promise<{ map: unknown; revision: string } | null>
   /** The world's scripts as stored (validated before they were saved; migration 0014). Null when the world is gone. */
   scripts(id: string): Promise<unknown[] | null>
-  /** Replaces the world's scripts (callers validate them first). Answers the world, or null when it is gone. */
+  /**
+   * Replaces the world's scripts (callers validate them first); a published world gets them as a new version. Answers
+   * the world, or null when it is gone.
+   */
   saveScripts(id: string, scripts: unknown[], now: number): Promise<CreatorWorld | null>
   countByOwner(ownerSubject: string): Promise<number>
   listByOwner(ownerSubject: string): Promise<CreatorWorld[]>
@@ -166,6 +238,22 @@ export interface CreatorWorldStore {
   inviteExpires(id: string, now: number): Promise<number | null>
   /** The world an invite token's hash opens, while it still works. */
   byInvite(hash: string, now: number): Promise<CreatorWorld | null>
+  /** The world's kept published versions, newest first. */
+  versions(id: string): Promise<CreatorWorldVersion[]>
+  /**
+   * Puts a kept version's map and recorded scripts back (a published world then gets them as a new version).
+   * `ifMatch` is the map revision the owner saw: a world whose map changed since answers 'conflict'. Work that is no
+   * kept version (an unpublished draft's map, or its scripts when the version would replace them) is never
+   * overwritten and answers 'draft_not_kept'. A version whose map and scripts are the world's already changes nothing
+   * (same revision, no new version). Answers the world and whether its scripts changed, or null when the world or
+   * that version is gone.
+   */
+  restoreVersion(
+    id: string,
+    version: number,
+    ifMatch: string,
+    now: number,
+  ): Promise<RestoredWorldVersion | 'conflict' | 'draft_not_kept' | null>
   /** Removes the world and its place's rows. */
   remove(id: string): Promise<boolean>
 }
@@ -177,10 +265,11 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
       const from = input.remixedFrom ?? null
       const row = await db.one<Row>(sql`
         INSERT INTO creator_worlds (id, owner_subject, owner_name, title, summary, map, revision, created_at, updated_at,
-                                    remixed_from, remixed_from_title, remixed_from_owner, view)
+                                    remixed_from, remixed_from_title, remixed_from_owner, remixed_from_version, view)
         VALUES (${id}, ${input.ownerSubject}, ${input.ownerName}, ${input.title}, ${input.summary},
                 ${sql.json(input.map)}, ${mapRevision(input.map)}, ${input.now}, ${input.now},
-                ${from ? from.id : null}, ${from ? from.title : null}, ${from ? from.owner : null}, ${input.view ?? '3d'})
+                ${from ? from.id : null}, ${from ? from.title : null}, ${from ? from.owner : null},
+                ${from?.version ?? null}, ${input.view ?? '3d'})
         RETURNING ${COLUMNS}
       `)
       return fromRow(row)
@@ -203,11 +292,16 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
       return Array.isArray(row.scripts) ? row.scripts : []
     },
     async saveScripts(id, scripts, now) {
-      const row = await db.maybe<Row>(sql`
-        UPDATE creator_worlds SET scripts = ${sql.json(scripts)}, updated_at = ${now}
-        WHERE id = ${id} RETURNING ${COLUMNS}
-      `)
-      return row ? fromRow(row) : null
+      return db.tx(async () => {
+        await recordLiveScripts(db, id)
+        const row = await db.maybe<Row>(sql`
+          UPDATE creator_worlds SET scripts = ${sql.json(scripts)}, updated_at = ${now}
+          WHERE id = ${id} RETURNING ${COLUMNS}
+        `)
+        if (!row || row.status !== 'published') return row ? fromRow(row) : null
+        await cutVersion(db, id, now)
+        return (await this.get(id)) ?? fromRow(row)
+      })
     },
     async countByOwner(ownerSubject) {
       const row = await db.one<{ n: number | string }>(
@@ -230,16 +324,87 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
     },
     async saveMap(id, map, ifMatch, now) {
       return db.tx(async () => {
-        const current = await db.maybe<{ revision: string }>(
-          sql`SELECT revision FROM creator_worlds WHERE id = ${id} FOR UPDATE`,
-        )
+        const current = await db.maybe<Row & { same: boolean }>(sql`
+          SELECT ${COLUMNS}, map = ${sql.json(map)}::jsonb AS same FROM creator_worlds WHERE id = ${id} FOR UPDATE
+        `)
         if (!current) return null
         if (ifMatch && ifMatch !== current.revision) return 'conflict' as const
+        // The same map (by content) changes nothing: the revision, the ETag and the versions stay.
+        if (current.same) return fromRow(current)
+        await recordLiveScripts(db, id)
         const row = await db.one<Row>(sql`
           UPDATE creator_worlds SET map = ${sql.json(map)}, revision = ${mapRevision(map)}, updated_at = ${now}
           WHERE id = ${id} RETURNING ${COLUMNS}
         `)
-        return fromRow(row)
+        if (row.status !== 'published') return fromRow(row)
+        await cutVersion(db, id, now)
+        return (await this.get(id)) ?? fromRow(row)
+      })
+    },
+    async versions(id) {
+      const rows = await db.many<{
+        version: number
+        revision: string
+        title: string
+        published_at: number | string
+        scripts: unknown
+      }>(sql`
+        SELECT version, revision, title, published_at, scripts FROM creator_world_versions
+        WHERE world_id = ${id} ORDER BY version DESC
+      `)
+      return rows.map((r) => ({
+        version: Number(r.version),
+        revision: r.revision,
+        title: r.title,
+        publishedAt: Number(r.published_at),
+        scripts: Array.isArray(r.scripts)
+          ? r.scripts.map((s: { id?: unknown; version?: unknown }) => ({
+              id: String(s?.id ?? ''),
+              version: String(s?.version ?? ''),
+            }))
+          : null,
+      }))
+    },
+    async restoreVersion(id, version, ifMatch, now) {
+      return db.tx(async () => {
+        const world = await db.maybe<{ revision: string }>(
+          sql`SELECT revision FROM creator_worlds WHERE id = ${id} FOR UPDATE`,
+        )
+        if (!world) return null
+        const kept = await db.maybe<{ map: unknown }>(
+          sql`SELECT map FROM creator_world_versions WHERE world_id = ${id} AND version = ${version}`,
+        )
+        if (!kept) return null
+        if (ifMatch !== world.revision) return 'conflict' as const
+        await recordLiveScripts(db, id)
+        // The world's map must be a kept version, and so must its scripts when this version would replace them (one
+        // kept before scripts were recorded leaves them as they are): unpublished work is never overwritten.
+        const guard = await db.one<{ map_kept: boolean; scripts_kept: boolean }>(sql`
+          SELECT
+            EXISTS (SELECT 1 FROM creator_world_versions v WHERE v.world_id = w.id AND v.map = w.map) AS map_kept,
+            EXISTS (
+              SELECT 1 FROM creator_world_versions v WHERE v.world_id = w.id AND v.version = ${version}
+                AND (v.scripts IS NULL OR v.scripts = w.scripts)
+            ) OR EXISTS (
+              SELECT 1 FROM creator_world_versions v WHERE v.world_id = w.id AND v.scripts = w.scripts
+            ) AS scripts_kept
+          FROM creator_worlds w WHERE w.id = ${id}
+        `)
+        if (!guard.map_kept || !guard.scripts_kept) return 'draft_not_kept' as const
+        // The version's scripts come back with its map; one kept before scripts were recorded leaves them as they are.
+        const scriptsChanged =
+          (await db.exec(sql`
+            UPDATE creator_worlds w SET scripts = v.scripts, updated_at = ${now} FROM creator_world_versions v
+            WHERE w.id = ${id} AND v.world_id = w.id AND v.version = ${version}
+              AND v.scripts IS NOT NULL AND v.scripts <> w.scripts
+          `)) > 0
+        const saved = await this.saveMap(id, kept.map, world.revision, now)
+        if (saved === 'conflict') return 'conflict' as const
+        if (!saved) return null
+        // saveMap changes nothing for the same map; scripts that came back alone are still the next version.
+        if (!scriptsChanged || saved.status !== 'published') return { world: saved, scriptsChanged }
+        await cutVersion(db, id, now)
+        return { world: (await this.get(id)) ?? saved, scriptsChanged }
       })
     },
     async update(id, patch, now) {
@@ -253,10 +418,15 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
         if (patch.status === 'published')
           sets.push(sql`published_at = COALESCE(published_at, ${now})`)
       }
-      const row = await db.maybe<Row>(
-        sql`UPDATE creator_worlds SET ${sql.join(sets)} WHERE id = ${id} RETURNING ${COLUMNS}`,
-      )
-      return row ? fromRow(row) : null
+      return db.tx(async () => {
+        await recordLiveScripts(db, id)
+        const row = await db.maybe<Row>(
+          sql`UPDATE creator_worlds SET ${sql.join(sets)} WHERE id = ${id} RETURNING ${COLUMNS}`,
+        )
+        if (!row || patch.status !== 'published') return row ? fromRow(row) : null
+        await cutVersion(db, id, now)
+        return (await this.get(id)) ?? fromRow(row)
+      })
     },
     async rename(ownerSubject, ownerName) {
       await db.exec(
@@ -348,14 +518,30 @@ export async function removeWorldPlaces(db: Db, worldIds: readonly string[]): Pr
   }
 }
 
-/** A person's worlds, for their data export (ADR-033): everything but the account key. */
+/**
+ * A person's worlds, for their data export (ADR-033): everything but the account key, with the kept published
+ * versions newest first (at most WORLD_VERSIONS_KEPT, maps included) and `versions_not_kept`, how many earlier
+ * versions the store no longer has.
+ */
 export async function exportCreatorWorlds(
   db: Db,
   subject: string,
 ): Promise<Record<string, unknown>[]> {
   return db.many<Record<string, unknown>>(sql`
-    SELECT id, owner_name, title, summary, status, view, revision, plays, created_at, updated_at, published_at, map
-    FROM creator_worlds WHERE owner_subject = ${subject} ORDER BY created_at
+    SELECT w.id, w.owner_name, w.title, w.summary, w.status, w.view, w.revision, w.version, w.plays, w.created_at,
+      w.updated_at, w.published_at, w.map, w.scripts, k.versions,
+      GREATEST(w.version - k.n, 0)::int AS versions_not_kept
+    FROM creator_worlds w
+    CROSS JOIN LATERAL (
+      SELECT coalesce(jsonb_agg(jsonb_build_object('version', v.version, 'title', v.title, 'revision', v.revision,
+               'published_at', v.published_at, 'map', v.map, 'scripts', v.scripts) ORDER BY v.version DESC),
+               '[]'::jsonb) AS versions,
+             count(*)::int AS n
+      FROM (
+        SELECT * FROM creator_world_versions WHERE world_id = w.id ORDER BY version DESC LIMIT ${WORLD_VERSIONS_KEPT}
+      ) v
+    ) k
+    WHERE w.owner_subject = ${subject} ORDER BY w.created_at
   `)
 }
 

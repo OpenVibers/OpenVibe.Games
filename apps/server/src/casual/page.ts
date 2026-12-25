@@ -24,7 +24,7 @@ export function casualHead(id: string): string {
   const pack = CASUAL_GAMES[id]
   if (!pack) return ''
   const url = `${SITE}/play/${pack.id}`
-  const title = `${pack.name} · OpenVibe.Games`
+  const title = `Play ${pack.name} Free Online in Your Browser`
   const image = `${SITE}/casual/${pack.id}/card.png`
   return [
     `<title>${esc(title)}</title>`,
@@ -32,14 +32,14 @@ export function casualHead(id: string): string {
     `<link rel="canonical" href="${url}" />`,
     `<meta property="og:type" content="website" />`,
     `<meta property="og:site_name" content="OpenVibe.Games" />`,
-    `<meta property="og:title" content="${esc(pack.name)}" />`,
+    `<meta property="og:title" content="${esc(title)}" />`,
     `<meta property="og:description" content="${esc(pack.tagline)}" />`,
     `<meta property="og:url" content="${url}" />`,
     `<meta property="og:image" content="${image}" />`,
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${esc(pack.name)}" />`,
+    `<meta name="twitter:title" content="${esc(title)}" />`,
     `<meta name="twitter:description" content="${esc(pack.tagline)}" />`,
     `<meta name="twitter:image" content="${image}" />`,
     casualJsonLdTag(pack.id),
@@ -64,7 +64,7 @@ export function casualTwinHtml(id: string): string | null {
   const pack = CASUAL_GAMES[id]
   if (!pack) return null
   const url = `${SITE}/play/${pack.id}`
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(pack.name)} · OpenVibe.Games</title><meta name="description" content="${esc(pack.tagline)}"><link rel="canonical" href="${url}"></head><body><main><h1>${esc(pack.name)}</h1>${casualAbout(id)}</main></body></html>`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(`Play ${pack.name} Free Online in Your Browser`)}</title><meta name="description" content="${esc(pack.tagline)}"><link rel="canonical" href="${url}"></head><body><main><h1>${esc(pack.name)}</h1>${casualAbout(id)}</main></body></html>`
 }
 
 let memo: { path: string; mtimeMs: number; raw: string } | null = null

@@ -2,7 +2,13 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openTestDb } from '@openvibe/persistence/testing'
+import { gzipSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
+import { sql, type Db } from 'openvibe-sdk/db'
+import { encodeSurfTrack } from '@openvibe/gameplay'
 import { handleSurfRead } from './surfRoutes.js'
+import { PgSurfRecords } from '../platform/surfRuns.js'
+import { canonicalJson, type SurfRunReceipt } from '../game/surfReceipt.js'
 
 /**
  * The public surf reads: the map id is the Source map name (`surf_lagoon`), the
@@ -18,10 +24,10 @@ afterEach(async () => {
   server = null
 })
 
-async function serve(): Promise<string> {
-  const db = await openTestDb()
+async function serve(db?: Db): Promise<string> {
+  db ??= await openTestDb()
   server = createServer((req, res) => {
-    if (!handleSurfRead(req, res, { db, networkAuthUrl: null })) {
+    if (!handleSurfRead(req, res, { db: db!, networkAuthUrl: null })) {
       res.writeHead(404, { 'content-type': 'application/json' })
       res.end('{"error":"not_found"}')
     }
@@ -72,5 +78,105 @@ describe('surf map reads', () => {
     const res = await fetch(`${base}/api/surf/maps/surf-missing`)
     expect(res.status).toBe(404)
     expect(await res.json()).toEqual({ error: 'unknown_map' })
+  })
+})
+
+describe('surf run receipts', () => {
+  const PERSON = 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV'
+  const DIGEST = `sha256:${'ab'.repeat(32)}`
+  const track = [
+    { tick: 10, x: 0, y: 5, z: 0, yaw: 0 },
+    { tick: 11, x: 0.5, y: 4.9, z: -0.25, yaw: 0.1 },
+    { tick: 12, x: 1, y: 4.8, z: -0.5, yaw: 0.2 },
+  ]
+
+  async function recordRun(db: Db, id: string, mapDigest: string | null) {
+    await new PgSurfRecords(db).record({
+      id,
+      mapId: 'surf_lagoon',
+      accountKey: PERSON,
+      playerName: 'Receipt Tester',
+      timeMs: 12_345,
+      splits: [4_000, 12_345],
+      track,
+      tickRate: 100,
+      startedTick: 10,
+      finishedTick: 1_244,
+      startFrac: 0,
+      finishFrac: 0.5,
+      fails: 0,
+      createdAt: 1_700_000_000_000,
+      runtime: 'openvibe-browser',
+      mapDigest,
+    })
+  }
+
+  it('serves a run receipt anyone can recompute, with no name or account', async () => {
+    const db = await openTestDb()
+    await recordRun(db, 'run0receipt0a', DIGEST)
+    const base = await serve(db)
+    const res = await fetch(`${base}/api/surf/runs/run0receipt0a`)
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).not.toContain('Receipt Tester')
+    expect(text).not.toContain(PERSON)
+    const receipt = JSON.parse(text) as SurfRunReceipt
+    expect(receipt).toMatchObject({
+      kind: 'openvibe.games/surf-run-receipt@1',
+      run: {
+        id: 'run0receipt0a',
+        map: 'surf_lagoon',
+        timeMs: 12_345,
+        splits: [4_000, 12_345],
+        personalBest: true,
+      },
+      runtime: { id: 'openvibe-browser', tickRate: 100, timedBy: 'server' },
+      map: { id: 'surf_lagoon', author: 'OpenVibe', digest: DIGEST },
+      track: { samples: 3 },
+      comparable: `openvibe-browser/surf_lagoon@${DIGEST}/100`,
+    })
+    const row = await db.maybe<{ track: Uint8Array }>(
+      sql`SELECT track FROM surf_runs WHERE id = 'run0receipt0a'`,
+    )
+    expect(receipt.track.sha256).toBe(createHash('sha256').update(row!.track).digest('hex'))
+    const { sha256, ...body } = receipt
+    expect(sha256).toBe(createHash('sha256').update(canonicalJson(body)).digest('hex'))
+  })
+
+  it('says a run stored before receipts has no known map and compares with nothing', async () => {
+    const db = await openTestDb()
+    // The release before this one inserted without runtime or map digest.
+    await db.exec(sql`
+      INSERT INTO surf_runs (id, map_id, account_key, player_name, time_ms, splits, track, is_pb, created_at)
+      VALUES ('run0old0', 'surf_canyon', ${PERSON}, 'Old', 20000, '[20000]'::jsonb,
+              ${gzipSync(Buffer.from(encodeSurfTrack(track, 100, 10)))}, true, 1)
+    `)
+    const base = await serve(db)
+    const res = await fetch(`${base}/api/surf/runs/run0old0`)
+    const receipt = (await res.json()) as SurfRunReceipt
+    expect(receipt.runtime).toMatchObject({ id: 'openvibe-browser', tickRate: 100 })
+    expect(receipt.map).toEqual({ id: 'surf_canyon', author: 'OpenVibe', digest: null })
+    expect(receipt.comparable).toBeNull()
+  })
+
+  it('answers an unknown or malformed run id with 404', async () => {
+    const base = await serve()
+    for (const id of ['run0missing', 'NOT_AN_ID', 'x'.repeat(65)]) {
+      const res = await fetch(`${base}/api/surf/runs/${id}`)
+      expect(res.status).toBe(404)
+      expect(await res.json()).toEqual({ error: 'unknown_run' })
+    }
+  })
+
+  it('answers 503, not 404, when the database fails', async () => {
+    const failing = {
+      maybe: async () => {
+        throw new Error('connection reset')
+      },
+    } as unknown as Db
+    const base = await serve(failing)
+    const res = await fetch(`${base}/api/surf/runs/run0receipt0a`)
+    expect(res.status).toBe(503)
+    expect(res.headers.get('cache-control')).toBe('no-store')
   })
 })

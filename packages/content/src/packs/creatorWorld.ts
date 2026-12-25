@@ -1,6 +1,9 @@
+import { qfromEuler, qfromYaw, qrotateVecInv, quat, vec3 } from '@openvibe/shared'
 import type { ContentPackV2 } from '../pack.js'
-import { blankHeights, emptyMapV2, type MapFileV2 } from '../mapFileV2.js'
+import { blankHeights, compileMapFileV2, emptyMapV2, type MapFileV2 } from '../mapFileV2.js'
 import { ScriptModSchema, type ScriptMod } from '../schema/scriptMod.js'
+import { effectiveShape, type StaticBody } from '../schema/world.js'
+import { WATER_LEVEL, mapTerrainFloorAt } from '../terrain.js'
 
 /**
  * Creator worlds: a place a signed-in player builds in /editor and publishes at /worlds. The server and
@@ -23,6 +26,9 @@ export function creatorWorldOf(placeId: string | undefined | null): string | nul
   return id && CREATOR_WORLD_ID.test(id) ? id : null
 }
 
+/** Where a creator world's players start when its map has no Spawn point. */
+export const CREATOR_SPAWN: readonly [number, number, number] = [0, 1.2, 4]
+
 export function creatorWorldPack(worldId: string): ContentPackV2 {
   if (!CREATOR_WORLD_ID.test(worldId)) throw new Error(`not a creator world id: ${worldId}`)
   return {
@@ -31,7 +37,7 @@ export function creatorWorldPack(worldId: string): ContentPackV2 {
       name: 'Creator world',
       flatTerrain: true,
       groundHalfExtent: 80,
-      spawnPoint: [0, 1.2, 4],
+      spawnPoint: [...CREATOR_SPAWN],
       spawnYaw: 0,
       statics: [],
       resourceNodes: [],
@@ -116,6 +122,69 @@ export function creatorMapIssues(map: MapFileV2, bytes: number): string[] {
   )
     issues.push('statics: painted surfaces are not available in creator worlds yet')
   return issues
+}
+
+/**
+ * The highest point of a static on the vertical line through (x, z), or null where the line misses it. The piece is
+ * turned the way physics turns it (GameWorld.addStaticBody: `rot` as qfromEuler, else `yaw` as qfromYaw), so a ramp
+ * or a turned pier is measured where it really is. A box or cylinder scaled to a negative size is left out: physics
+ * does not reliably stop a player on one.
+ */
+function staticTopAt(s: StaticBody, x: number, z: number): number | null {
+  const shape = effectiveShape(s)
+  if (shape.type === 'sphere') {
+    const d = Math.hypot(x - s.pos[0], z - s.pos[2])
+    const r = Math.abs(shape.radius)
+    return d <= r ? s.pos[1] + Math.sqrt(r * r - d * d) : null
+  }
+  const q = s.rot ? qfromEuler(quat(), s.rot[0], s.rot[1], s.rot[2]) : qfromYaw(quat(), s.yaw)
+  // The line in the piece's own frame: o + t·d, where t is the height in the world.
+  const o = qrotateVecInv(vec3(), q, vec3(x - s.pos[0], -s.pos[1], z - s.pos[2]))
+  const d = qrotateVecInv(vec3(), q, vec3(0, 1, 0))
+  let lo = -Infinity
+  let hi = Infinity
+  const slab = (origin: number, dir: number, half: number): boolean => {
+    if (Math.abs(dir) < 1e-9) return Math.abs(origin) <= half
+    const a = (-half - origin) / dir
+    const b = (half - origin) / dir
+    lo = Math.max(lo, Math.min(a, b))
+    hi = Math.min(hi, Math.max(a, b))
+    return lo <= hi
+  }
+  if (shape.type === 'box') {
+    const [w, h, l] = shape.size
+    if (w < 0 || h < 0 || l < 0) return null
+    return slab(o.x, d.x, w / 2) && slab(o.y, d.y, h / 2) && slab(o.z, d.z, l / 2) ? hi : null
+  }
+  // A cylinder stands on its own y: a slab along it, a circle across it.
+  if (shape.height < 0 || !slab(o.y, d.y, shape.height / 2)) return null
+  const qa = d.x * d.x + d.z * d.z
+  const qb = 2 * (o.x * d.x + o.z * d.z)
+  const qc = o.x * o.x + o.z * o.z - shape.radius * shape.radius
+  if (qa < 1e-12) return qc <= 0 ? hi : null
+  const disc = qb * qb - 4 * qa * qc
+  if (disc < 0) return null
+  const root = Math.sqrt(disc)
+  lo = Math.max(lo, (-qb - root) / (2 * qa))
+  hi = Math.min(hi, (-qb + root) / (2 * qa))
+  return lo <= hi ? hi : null
+}
+
+/**
+ * Whether a creator world's players start on something: ground above the sea under the Spawn point, or a floor the
+ * creator built there. "Under" means at or below the spawn: a player who starts inside or beneath the ground or a
+ * floor falls through it, into the water. A map with no ground under its spawn drops every player who joins into the
+ * water, which is what an empty map does (games-scrap-island.md: "empty terrain and water spawn"), so such a world is
+ * not published.
+ */
+export function spawnOnGround(map: MapFileV2): boolean {
+  const [x, y, z] = map.spawn ?? CREATOR_SPAWN
+  const ground = mapTerrainFloorAt(compileMapFileV2(map), x, z, y)
+  if (ground !== null && ground > WATER_LEVEL) return true
+  return map.statics.some((s) => {
+    const top = staticTopAt(s, x, z)
+    return top !== null && top > WATER_LEVEL && top <= y
+  })
 }
 
 /**

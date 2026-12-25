@@ -1,4 +1,4 @@
-import { creatorMapIssues, parseMapFile } from '@openvibe/content'
+import { creatorMapIssues, parseMapFile, spawnOnGround } from '@openvibe/content'
 import { describe, expect, it } from 'vitest'
 import { EXAMPLE_WORLDS } from './exampleWorlds.js'
 
@@ -22,6 +22,8 @@ describe('the official example creator worlds', () => {
       if (!parsed.ok) return
       expect(creatorMapIssues(parsed.map, bytes)).toEqual([])
       expect(parsed.map.spawn).toBeTruthy()
+      // The seeder publishes these without the owner's publish check: they must pass it all the same.
+      expect(spawnOnGround(parsed.map)).toBe(true)
       expect(parsed.map.v).toBe(2)
     })
 

@@ -186,7 +186,10 @@ type Probe = {
   transformOf: (id: string) => { position: number[]; rotation: number[] | null } | null
   worldToScreen: (p: number[]) => [number, number]
   setToolByName: (t: string) => void
+  drawingSize: () => { render: number[]; canvas: number[] }
   selectByIds: (ids: string[]) => void
+  /** Collaboration state; `owns` is the selected ids whose edit lock this editor holds. */
+  collab: () => { connected: boolean; owns: string[] }
   undo: () => void
   redo: () => void
   setCameraPose: (pos: number[], rot: number[]) => void
@@ -828,6 +831,59 @@ const probeArgs = <T>(
   ...args: unknown[]
 ): Promise<T> => pg.evaluate(fn as never, [handles.get(pg), ...args] as never) as Promise<T>
 
+/**
+ * Hold the objects' edit locks before changing them. An editor with the
+ * collaboration socket open changes nothing on an object whose lock it does
+ * not hold yet: the edit only asks the server for the lock and is dropped
+ * (editorApp's withLock), so a stroke or a probe move made before the grant
+ * comes back records nothing at all, and on a busy CI runner that round trip
+ * outlasts it. Selecting asks for the locks, as a user's click does; this
+ * returns once they are held. Selection changes nothing on the objects, and the
+ * gizmo stays away while the paint tool is active.
+ */
+const holdLock = async (
+  pg: Page,
+  ids: string[],
+): Promise<{ connected: boolean; owns: string[] }> => {
+  await probeArgs(pg, ([p, i]) => p.selectByIds(i as unknown as string[]), ids)
+  await pg
+    .waitForFunction(
+      (wanted) => {
+        const c = (window as never as { __editor: Probe }).__editor.collab()
+        return !c.connected || wanted.every((i) => c.owns.includes(i))
+      },
+      ids,
+      { timeout: 10_000 },
+    )
+    .catch(() => undefined)
+  return probeOf(pg, (p) => p.collab())
+}
+
+/**
+ * Wait until Babylon's drawing buffer follows the canvas's CSS box. Switching
+ * tools shows or hides the brush row, which resizes the canvas; the engine
+ * only resizes its buffer when the ResizeObserver fires, a frame or more later
+ * on a busy software-GL runner. Until then every projection and pick answers
+ * for the OLD buffer: a pixel found on a model is a pixel on the floor once the
+ * buffer catches up (the model moved 45px on screen when the 56px brush row
+ * appeared). Aim only after this.
+ */
+const canvasInSync = (pg: Page): Promise<unknown> =>
+  pg
+    .waitForFunction(
+      () => {
+        const c = document.getElementById('game') as HTMLCanvasElement | null
+        if (!c || c.clientWidth === 0 || c.clientHeight === 0) return false
+        // The buffer is the CSS box over the hardware scaling level; the
+        // width gives that level, the height must agree with it.
+        const scale = c.width / c.clientWidth
+        return Math.abs(c.height - c.clientHeight * scale) <= 1
+      },
+      undefined,
+      { timeout: 10_000 },
+    )
+    .catch(() => undefined)
+
 // ════════════════════════════════════════════════════════════════════════
 section('O. Live static reconciliation reaches the running server')
 {
@@ -867,7 +923,8 @@ section('O. Live static reconciliation reaches the running server')
     const counts = async (): Promise<Record<string, number>> => {
       for (let i = 0; i < 40; i++) {
         const m = (await (await fetch(`${root}/metrics?place=scraplandia`)).json()) as Record<string, number>
-        if (m['tick']! > 0) return m
+        // tick is process-wide; rooms counts this place's rooms, whose gauges are 0 until one reports.
+        if (m['tick']! > 0 && m['rooms']! > 0) return m
         await new Promise((r) => setTimeout(r, 100))
       }
       throw new Error('server never ticked')
@@ -1126,7 +1183,8 @@ section('U. Live reconciliation touches only what changed')
     const metrics = async (): Promise<Record<string, number>> => {
       for (let i = 0; i < 40; i++) {
         const m = (await (await fetch(`${root}/metrics?place=scraplandia`)).json()) as Record<string, number>
-        if (m['tick']! > 0) return m
+        // tick is process-wide; rooms counts this place's rooms, whose gauges are 0 until one reports.
+        if (m['tick']! > 0 && m['rooms']! > 0) return m
         await new Promise((r) => setTimeout(r, 100))
       }
       throw new Error('server never ticked')
@@ -1688,6 +1746,7 @@ section('W. Painting imported models')
       /** Arm a model and click visible terrain, clear of the placement strip. */
       const place = async (modelId: string, x: number, y: number): Promise<string | null> => {
         await probeArgs(pg, ([p, id]) => p.armModel(id as unknown as string), modelId)
+        await canvasInSync(pg)
         const target = (await probeArgs(
           pg,
           ([p, px, py]) => {
@@ -1722,6 +1781,27 @@ section('W. Painting imported models')
         return probeOf(pg, (p) => p.primaryId())
       }
 
+      /**
+       * Let the canvas catch up with the layout before taking a screen point.
+       * Choosing the paint tool shows the brush strip under the canvas, which
+       * makes the canvas shorter, but Babylon only learns that from the
+       * ResizeObserver (engine.resize), which runs in a later rendering step.
+       * Until then the drawing buffer keeps the old height (832×490 for a
+       * 832×434 canvas): worldToScreen and pickIdAt both use the old size and
+       * agree with each other, while the real pointer lands up to 50px away
+       * once the resize has happened, and a stroke aimed at a small model
+       * paints the floor instead. ResizeObserver callbacks run after the
+       * frame's animation callbacks, so by the second frame the engine has the
+       * new size.
+       */
+      const viewportLaidOut = (): Promise<void> =>
+        pg.evaluate(
+          () =>
+            new Promise<void>((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => done())),
+            ),
+        )
+
       const uvModel = await probeArgs(
         pg,
         ([p, bytes]) => p.importModelBytes('quad.glb', bytes as unknown as number[]),
@@ -1738,10 +1818,24 @@ section('W. Painting imported models')
         second,
       })
 
-      // Paint the FIRST instance only.
-      await probeOf(pg, (p) => p.setToolByName('paint'))
+      // Paint the FIRST instance only. Picking the brush brings up its row,
+      // which shrinks the canvas; in the same task, before any frame or
+      // resize callback could run, the render buffer must already follow it,
+      // or the stroke lands beside where the model was projected.
+      const sized = await probeOf(pg, (p) => {
+        p.setToolByName('paint')
+        return p.drawingSize()
+      })
+      ok(
+        'the drawing surface follows the canvas the moment the brush row appears',
+        Math.abs(sized.render[0]! - sized.canvas[0]!) <= 1 &&
+          Math.abs(sized.render[1]! - sized.canvas[1]!) <= 1,
+        sized,
+      )
       await probeOf(pg, (p) => p.setPaintTexture('wood_planks'))
       await pg.waitForTimeout(200)
+      await viewportLaidOut()
+      await canvasInSync(pg)
       const at = (await probeArgs(
         pg,
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
@@ -1763,6 +1857,12 @@ section('W. Painting imported models')
         brushLayout.onCanvas && brushLayout.besideCanvas && brushLayout.withinWidth && hit === first,
         { ...brushLayout, hit, expected: first },
       )
+      const firstLock = await holdLock(pg, [first!])
+      ok(
+        "the editor holds the model's edit lock before painting it",
+        !firstLock.connected || firstLock.owns.includes(first!),
+        firstLock,
+      )
       await pg.mouse.move(at[0], at[1])
       await pg.waitForTimeout(150)
       await pg.mouse.down()
@@ -1782,7 +1882,7 @@ section('W. Painting imported models')
       ok(
         'painting a model writes a per-MESH surface, not a whole-object one',
         slots.length === 1,
-        painted,
+        { painted, lock: firstLock },
       )
       ok('and that surface carries a mask', painted[slots[0]!]?.hasMask === true, painted)
 
@@ -1810,16 +1910,78 @@ section('W. Painting imported models')
       const bare = await place(bareModel!, 700, 480)
       await probeOf(pg, (p) => p.setToolByName('paint'))
       await pg.waitForTimeout(150)
+      await viewportLaidOut()
+      await canvasInSync(pg)
       const bareAt = (await probeArgs(
         pg,
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
         bare,
       )) as [number, number]
-      await pg.mouse.move(bareAt[0], bareAt[1])
+      // The pointer must really reach the UV-less model before anything is painted
+      // on it. The scene is still settling after the placement - the paint strip
+      // has just shrunk the canvas and the drawing buffer follows a frame later
+      // (see canvasInSync), and the mesh arrives a moment after that - and until
+      // the pointer hits the model the stroke is recorded nowhere at all. So the
+      // projection is taken again and again, on a settled canvas, until the model
+      // answers the pick, and the stroke is put on a pixel where only this model
+      // stands.
+      let paintAt: [number, number] = bareAt
+      let bareHit = ''
+      const bareDeadline = Date.now() + 20_000
+      while (Date.now() < bareDeadline) {
+        await canvasInSync(pg)
+        const at = (await probeArgs(
+          pg,
+          ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
+          bare,
+        )) as [number, number]
+        for (const [dx, dy] of [
+          [0, 0], [0, -8], [0, 8], [-8, 0], [8, 0],
+          [0, -16], [0, 16], [-16, 0], [16, 0],
+          [0, -24], [0, 24], [-24, 0], [24, 0],
+        ]) {
+          const hit = await probeArgs(
+            pg,
+            ([p, x, y]) => p.pickIdAt(x as number, y as number),
+            at[0] + dx,
+            at[1] + dy,
+          )
+          if (hit === bare) {
+            bareHit = hit
+            paintAt = [at[0] + dx, at[1] + dy]
+            break
+          }
+        }
+        if (bareHit === bare) break
+        await pg.waitForTimeout(250)
+      }
+      ok('the pointer reaches the UV-less model', bareHit === bare, {
+        bareAt,
+        paintAt,
+        bareHit,
+        expected: bare,
+      })
+      const bareLock = await holdLock(pg, [bare!])
+      ok(
+        "the editor holds the UV-less model's edit lock before painting it",
+        !bareLock.connected || bareLock.owns.includes(bare!),
+        bareLock,
+      )
+      await pg.mouse.move(paintAt[0], paintAt[1])
       await pg.waitForTimeout(150)
+      // What is under the pointer at the moment of the press, so a stroke that
+      // records nothing says whether it missed the model or was refused.
+      const pressHit = await probeArgs(
+        pg,
+        ([p, x, y]) => p.pickIdAt(x as number, y as number),
+        paintAt[0],
+        paintAt[1],
+      )
       await pg.mouse.down()
-      await pg.mouse.move(bareAt[0] + 4, bareAt[1] + 4)
-      await pg.waitForTimeout(80)
+      for (let i = 1; i <= 4; i++) {
+        await pg.mouse.move(paintAt[0] + i, paintAt[1] + i)
+        await pg.waitForTimeout(60)
+      }
       await pg.mouse.up()
       await pg.waitForTimeout(500)
       const bareSurfaces = await probeArgs(
@@ -1830,7 +1992,7 @@ section('W. Painting imported models')
       ok(
         'a model with no UVs still records paint (box projection, not silence)',
         Object.keys(bareSurfaces).some((k) => k.startsWith('mesh:')),
-        bareSurfaces,
+        { bareSurfaces, lock: bareLock, pressHit, expected: bare, paintAt },
       )
 
       // Game parity: save, then load the GAME page against the same server
@@ -1923,14 +2085,16 @@ section('V. Performance profile on a large map')
 
       // ── Moving one object is likewise O(1) in the map size. ───────────
       await probeOf(pg, (p) => p.perf.start())
-      await probeOf(pg, (p) => p.selectByIds(['perf-11']))
+      // The move is gated on the lock the selection asks for, like the paint
+      // strokes above: move only once it is held, or the probe move is dropped.
+      const moveLock = await holdLock(pg, ['perf-11'])
       await probeArgs(pg, ([p]: [Probe]) => p.groupMove(0, 0, 2))
       await pg.waitForTimeout(200)
       snap = await probeOf(pg, (p) => p.perf.snapshot())
       ok(
         'a move updates one view and rebuilds none',
         snap['views.update']?.count === 1 && !snap['views.rebuildAll'] && !snap['views.create'],
-        snap,
+        { snap, lock: moveLock },
       )
 
       // ── Deleting many objects disposes exactly those, and undo brings

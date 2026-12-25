@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import type { Server } from 'node:http'
+import { request, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -83,9 +83,16 @@ beforeEach(async () => {
 
 async function call(
   path: string,
-  opts: { body?: unknown; guest?: string; bearer?: string; digest?: string; method?: string } = {},
+  opts: {
+    body?: unknown
+    guest?: string
+    bearer?: string
+    digest?: string
+    method?: string
+    headers?: Record<string, string>
+  } = {},
 ): Promise<{ status: number; body: Body }> {
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = { ...opts.headers }
   if (opts.body !== undefined) headers['content-type'] = 'application/json'
   if (opts.guest) headers['x-guest-token'] = opts.guest
   if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`
@@ -127,6 +134,91 @@ describe('casual sessions', () => {
       { source: 'x', campaign: 'launch-1', player_name: null },
     ])
     expect((await db.many(sql`SELECT asset FROM casual_ledger ORDER BY id`)).length).toBe(7)
+  })
+
+  it('keeps no campaign for a browser that sends Global Privacy Control', async () => {
+    const first = await call(`${S}/session`, {
+      body: { src: 'x', c: 'launch-1' },
+      guest: GUEST,
+      headers: { 'sec-gpc': '1' },
+    })
+    expect(first.status).toBe(200)
+    expect(first.body.created).toBe(true)
+    expect(await db.many(sql`SELECT source, campaign FROM casual_saves`)).toEqual([
+      { source: null, campaign: null },
+    ])
+  })
+
+  it('keeps no campaign when the signal arrives on two header lines', async () => {
+    // fetch would fold the lines into one; a raw request sends two `Sec-GPC: 1` lines, which Node joins as `1, 1`.
+    const status = await new Promise<number>((resolve, reject) => {
+      const u = new URL(`${base}${S}/session`)
+      const r = request(
+        {
+          host: u.hostname,
+          port: u.port,
+          path: u.pathname,
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-guest-token': GUEST,
+            'sec-gpc': ['1', '1'],
+          },
+        },
+        (res) => {
+          res.resume()
+          res.on('end', () => resolve(res.statusCode ?? 0))
+        },
+      )
+      r.on('error', reject)
+      r.end(JSON.stringify({ src: 'x', c: 'launch-1' }))
+    })
+    expect(status).toBe(200)
+    expect(await db.many(sql`SELECT source, campaign FROM casual_saves`)).toEqual([
+      { source: null, campaign: null },
+    ])
+  })
+
+  it('drops the campaign an earlier visit kept once the browser opts out', async () => {
+    await call(`${S}/session`, { body: { src: 'x', c: 'launch-1' }, guest: GUEST })
+    const again = await call(`${S}/session`, { body: {}, guest: GUEST, headers: { dnt: '1' } })
+    expect(again.status).toBe(200)
+    expect(again.body.created).toBe(false)
+    expect(await db.many(sql`SELECT source, campaign FROM casual_saves`)).toEqual([
+      { source: null, campaign: null },
+    ])
+  })
+
+  it('drops a taken-over guest save’s campaign when the signed-in browser opts out', async () => {
+    await call(`${S}/session`, { body: { src: 'x', c: 'launch-1' }, guest: GUEST })
+    const mine = await call(`${S}/session`, {
+      body: {},
+      guest: GUEST,
+      bearer: 'ana-token',
+      headers: { 'sec-gpc': '1' },
+    })
+    expect(mine.status).toBe(200)
+    expect(mine.body.created).toBe(false)
+    expect(await db.many(sql`SELECT account_key, source, campaign FROM casual_saves`)).toEqual([
+      { account_key: ANA, source: null, campaign: null },
+    ])
+  })
+
+  it('drops this browser’s guest campaign too when the account already has a save', async () => {
+    await call(`${S}/session`, { body: {}, bearer: 'ana-token' })
+    await call(`${S}/session`, { body: { src: 'x', c: 'launch-1' }, guest: GUEST })
+    await call(`${S}/session`, {
+      body: {},
+      guest: GUEST,
+      bearer: 'ana-token',
+      headers: { 'sec-gpc': '1' },
+    })
+    expect(
+      await db.many(sql`SELECT source, campaign FROM casual_saves ORDER BY account_key`),
+    ).toEqual([
+      { source: null, campaign: null },
+      { source: null, campaign: null },
+    ])
   })
 
   it('refuses a request with no identity, a bad body or the wrong method', async () => {
@@ -301,6 +393,8 @@ describe('the casual page', () => {
   it('names only real games and escapes what it writes', () => {
     expect(casualGameOf('/play/vibe-heroes')).toBe('vibe-heroes')
     expect(casualGameOf('/play/../etc')).toBeNull()
-    expect(casualHead('vibe-heroes')).toContain('<title>Vibe Heroes · OpenVibe.Games</title>')
+    expect(casualHead('vibe-heroes')).toContain(
+      '<title>Play Vibe Heroes Free Online in Your Browser</title>',
+    )
   })
 })

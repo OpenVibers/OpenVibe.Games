@@ -83,6 +83,7 @@ import { ACTIONS, loadBindings, type Binding } from './bindings.js'
 import { editorPerf } from './perf/editorProfiler.js'
 import { installEditorProbe } from './devProbe.js'
 import { StorePanel } from './assets/storePanel.js'
+import { VersionsPanel } from './ui/versionsPanel.js'
 
 const content = createContent()
 
@@ -109,7 +110,7 @@ export async function bootEditor(): Promise<void> {
   // The place's map, or a creator world's (/editor?world=<id>: the owner's draft, built-in materials, one editor,
   // no Paint: its masks would be uploads).
   const endpoints = mapEndpoints()
-  const shell = buildShell(mount, canvas, endpoints.assets ? [] : ['paint'])
+  const shell = buildShell(mount, canvas, endpoints.assets ? [] : ['paint'], !!endpoints.worldId)
 
   const engine = new Engine(canvas, true)
   const scene = new Scene(engine)
@@ -754,6 +755,14 @@ export async function bootEditor(): Promise<void> {
         keyOf: editorToken,
         nameOf: defaultEditorName,
         onRemoteSaved: () => void saveController.pollRemote(),
+        // A welcomed session holds nothing yet: what was selected (and its
+        // lock request) before the welcome, or while reconnecting, never
+        // reached the server, so say it again now.
+        onReady: () => {
+          lockedForSelection = []
+          connection.sendSelection(selection.ids())
+          syncSelectionLocks()
+        },
         onLockDenied: (owner) => ui.setMessage(`🔒 held by ${owner} — you have read-only access`),
         onChange: () => {
           refreshVisuals()
@@ -929,6 +938,20 @@ export async function bootEditor(): Promise<void> {
     setMessage: (m) => ui.setMessage(m),
   })
   store.show()
+  // A creator world's Versions tab: its published versions, and the owner puts one back (the editor then loads it).
+  const worldId = endpoints.worldId
+  if (worldId) {
+    const versions = new VersionsPanel(shell.dockPanels['versions']!, {
+      worldId,
+      token: editorToken,
+      isDirty: () => saveController.isDirty(),
+      revision: () => saveController.revision(),
+      onRestored: () => saveController.pollRemote(),
+      setMessage: (m) => ui.setMessage(m),
+    })
+    void versions.load()
+    document.getElementById('dock-tab-versions')?.addEventListener('click', () => void versions.load())
+  }
   /** /editor?world=<id>&asset=<id> (the store's "Use in a world"): places that build once the map is ready. */
   const placeAssetFromUrl = async (): Promise<void> => {
     const params = new URLSearchParams(location.search)
@@ -1023,6 +1046,12 @@ export async function bootEditor(): Promise<void> {
     placement.resetYaw()
     refreshPivot()
     ui.refreshTools()
+    // The brush row just appeared or went away, and the canvas changed size
+    // with it. The ResizeObserver below only catches up on a later frame;
+    // until then the render buffer, the camera's projection and every pick
+    // still use the old size, so the first stroke after picking a tool landed
+    // beside the point the cursor showed. Follow the canvas now.
+    engine.resize()
     refreshVisuals()
   })
 

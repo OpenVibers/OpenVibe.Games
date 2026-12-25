@@ -71,18 +71,31 @@ export interface GameIntegrations {
   playerJoined?: (key: string) => void
   /** Revisit item rewards after a guest account is adopted. */
   guestAdopted?: (subject: string) => void
-  /** Called only for completed server-simulated rounds. Never accepts a client message. */
+  /**
+   * Called only for completed server-simulated rounds. Never accepts a client message. `worldVersion` is the content
+   * digest the room ran when the round ended, so the score names the version it was played on.
+   */
   roundFinished?: (
     roundId: string,
     results: { key: string; name: string; score: number; rank: number }[],
+    worldVersion: string,
   ) => void
   /**
    * The player's own best score for the game, read from the rows we keep. Null when they have no
    * score on record yet. Used to tell a player their own best after a round, never to rank anyone.
    */
   bestScore?: (key: string) => Promise<number | null>
-  /** Called for a server-confirmed extraction haul (Scraplandia). Never accepts a client message. */
-  haulExtracted?: (key: string, extractionId: string, name: string, score: number) => void
+  /**
+   * Called for a server-confirmed extraction haul (Scraplandia). Never accepts a client message. `worldVersion` is the
+   * content digest the room ran at the extraction, so the haul names the version it was made on.
+   */
+  haulExtracted?: (
+    key: string,
+    extractionId: string,
+    name: string,
+    score: number,
+    worldVersion: string,
+  ) => void
   /** A server-confirmed milestone past the first haul (Scraplandia): a contract, a harvest, a skill level. */
   milestone?: (key: string, milestone: Milestone) => void
   /** Durable lifecycle/progression events through the outbox. */

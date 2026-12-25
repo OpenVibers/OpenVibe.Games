@@ -131,6 +131,7 @@ describe('creator worlds in OpenVibe.Search', () => {
         remixedFrom: null,
         remixes: 0,
         view: '3d',
+        version: 0,
       },
       'https://openvibe.games',
       shell,
@@ -147,6 +148,7 @@ describe('creator worlds in OpenVibe.Search', () => {
     expect(html).toContain('data-url="https://openvibe.games/worlds/wk3j9x0a2bq"')
     expect(html).toContain('data-title="Moon &lt;script&gt;"')
     expect(html).not.toContain('Remix of')
+    expect(html).not.toContain('· version')
     const remix = worldPageHtml(
       {
         id: 'wremix00001',
@@ -160,16 +162,17 @@ describe('creator worlds in OpenVibe.Search', () => {
         createdAt: 1,
         updatedAt: 2,
         publishedAt: 2,
-        remixedFrom: { id: 'wk3j9x0a2bq', title: 'Moon <script>', owner: 'kim <b>' },
+        remixedFrom: { id: 'wk3j9x0a2bq', title: 'Moon <script>', owner: 'kim <b>', version: 2 },
         remixes: 2,
         view: '3d',
+        version: 3,
       },
       'https://openvibe.games',
       shell,
     )
     expect(remix).toContain(
-      'Remix of <a href="/worlds/wk3j9x0a2bq">Moon &lt;script&gt;</a> by kim &lt;b&gt;',
+      'Remix of <a href="/worlds/wk3j9x0a2bq">Moon &lt;script&gt;</a> (version 2) by kim &lt;b&gt;',
     )
-    expect(remix).toContain('0 visits · 2 remixes')
+    expect(remix).toContain('0 visits · 2 remixes · version 3')
   })
 })
