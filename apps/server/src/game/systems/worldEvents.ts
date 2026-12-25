@@ -56,6 +56,8 @@ export class WorldEventSystem implements System {
       (defId) => this.ctx.world.content.item(defId)?.valuable !== undefined,
     )
     const points = haulPoints(secured, this.ctx.world.content)
+    // The version this haul was made on: read at the extraction, before anything else can change the room's content.
+    const worldVersion = this.ctx.world.content.digest
     const spawn = worldSpawn(this.ctx.world.content.world).pos
     session.move.pos.x = spawn[0]
     session.move.pos.y = spawn[1]
@@ -68,7 +70,8 @@ export class WorldEventSystem implements System {
       t: 'announce',
       text:
         secured.length > 0
-          ? `🚁 Extracted! ${secured.length} stack${secured.length === 1 ? '' : 's'} secured · ${points} haul points.`
+          ? `🚁 Extracted! ${secured.length} stack${secured.length === 1 ? '' : 's'} secured · ${points} haul points.` +
+            (points > 0 ? ` World version ${worldVersion}.` : '')
           : '🚁 Extracted safely back to Scrap City.',
     })
     this.ctx.net.sendInventory(session)
@@ -78,6 +81,7 @@ export class WorldEventSystem implements System {
         extractionId,
         session.name,
         points,
+        worldVersion,
       )
     }
     this.ctx.log.info('player extracted', {
