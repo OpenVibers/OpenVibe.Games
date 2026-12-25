@@ -224,10 +224,10 @@ game engine like Garry's Mod, s&box or Roblox).
   still a sandbox: nothing reaches characters, Scraplandia or Inventory.
 - **Saving while it runs:** a save tells the players in the world that its scripts changed and stops it; the next join
   starts it with the new scripts. With the flag off, worlds keep their scripts and their def set has none.
-- **Versions:** a published world's versions keep its scripts with its map (migration 0031), so saving the scripts of a
+- **Versions:** a published world's versions keep its scripts with its map (migration 0032), so saving the scripts of a
   published world is its next version, and `GET /api/worlds/:id/versions` names each version's scripts (id and version,
   never their source). Putting a version back puts its scripts back too; when they differ the running world stops the
   same way, so a script turned off for going over its tick budget is undone by putting back the version before it. A
-  version kept before migration 0031 has no recorded scripts (`scripts: null`) and leaves the world's scripts alone,
+  version kept before migration 0032 has no recorded scripts (`scripts: null`) and leaves the world's scripts alone,
   except the newest one: the first change after the deployment records the world's scripts on it first, so putting it
   back undoes a script saved since.

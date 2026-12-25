@@ -238,7 +238,7 @@ describe('creator worlds store', () => {
     const bad = [{ id: 'counter', version: '1.1.0' }]
     await store.saveScripts(world.id, good, 2)
     expect((await store.update(world.id, { status: 'published' }, 3))?.version).toBe(1)
-    // The release before migration 0031 kept version 1 without its scripts.
+    // The release before migration 0032 kept version 1 without its scripts.
     await db.exec(
       sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
     )
