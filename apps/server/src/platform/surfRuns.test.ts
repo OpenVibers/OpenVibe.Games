@@ -70,7 +70,10 @@ describe('surf run receipt migration', () => {
     const rows = await db.many<{ id: string; name: string; phase: string; checksum: string }>(
       "SELECT id, name, phase, checksum FROM ov_migrations WHERE id >= (SELECT id FROM ov_migrations WHERE name = 'surf_run_receipts') ORDER BY id",
     )
-    expect(rows.map((r) => r.name).slice(0, 2)).toEqual(['surf_run_receipts', 'round_world_version'])
+    expect(rows.map((r) => r.name).slice(0, 2)).toEqual([
+      'surf_run_receipts',
+      'round_world_version',
+    ])
     await db.query('DELETE FROM ov_migrations WHERE id = ANY($1)', [rows.map((r) => r.id)])
     try {
       const out = await db.migrate({ dir: MIGRATIONS_DIR, dryRun: true, log: { log() {} } })
