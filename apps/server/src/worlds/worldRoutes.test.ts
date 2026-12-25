@@ -40,6 +40,8 @@ async function setup(perPerson = 2, sharing?: unknown) {
     removed: [] as string[],
     events: [] as EventInput[],
     scripts: [] as string[],
+    indexNow: [] as string[][],
+    rejectFirstPublish: false,
   }
   const handler = createWorldRoutes({
     store,
@@ -66,12 +68,25 @@ async function setup(perPerson = 2, sharing?: unknown) {
     log: createConsoleLogger({ app: 'world-routes-test' }, 'error'),
     perPerson,
     ...(sharing ? { sharing: sharing as never } : {}),
+    indexNow: {
+      siteUrl: 'https://openvibe.games',
+      client: {
+        enabled: true,
+        pingSoon: (urls: string[]) => {
+          expect(db.inTransaction()).toBe(false)
+          calls.indexNow.push(urls)
+          return urls.length
+        },
+      },
+    },
     events: {
       db,
       sink: {
         enabled: true,
         enqueue: async (_t, event) => {
           expect(db.inTransaction()).toBe(true)
+          if (calls.rejectFirstPublish && event.event_type === 'games.world.published')
+            throw new Error('fixture rejects the publication transaction')
           calls.events.push(event)
         },
       },
@@ -116,6 +131,36 @@ async function setup(perPerson = 2, sharing?: unknown) {
 }
 
 describe('/api/worlds', () => {
+  it('nominates only a committed public world and real public metadata changes', async () => {
+    const { call, calls, store } = await setup()
+    const made = await call('POST', '/api/worlds', 'kim', { title: 'Moon Walk' })
+    expect(made.status).toBe(201)
+    const id = String(made.body.id)
+    const path = `/api/worlds/${id}`
+    const worldUrl = `https://openvibe.games/worlds/${id}`
+    const sitemap = 'https://openvibe.games/sitemap.xml'
+    expect((await call('PATCH', path, 'kim', { summary: 'A draft' })).status).toBe(200)
+    expect((await call('PATCH', path, 'lee', { status: 'published' })).status).toBe(404)
+    expect(calls.indexNow).toEqual([])
+
+    calls.rejectFirstPublish = true
+    expect((await call('PATCH', path, 'kim', { status: 'published' })).status).toBe(500)
+    expect((await store.get(id))?.status).toBe('draft')
+    expect(calls.indexNow).toEqual([])
+
+    calls.rejectFirstPublish = false
+    expect((await call('PATCH', path, 'kim', { status: 'published' })).status).toBe(200)
+    expect(calls.indexNow).toEqual([[worldUrl, sitemap]])
+    expect((await call('PATCH', path, 'kim', { status: 'published' })).status).toBe(200)
+    expect((await call('PATCH', path, 'kim', { view: 'top' })).status).toBe(200)
+    expect(calls.indexNow).toHaveLength(1)
+
+    expect((await call('PATCH', path, 'kim', { summary: 'A public description' })).status).toBe(200)
+    expect(calls.indexNow).toEqual([[worldUrl, sitemap], [worldUrl, sitemap]])
+    expect((await call('PATCH', path, 'staff', { status: 'hidden' })).status).toBe(200)
+    expect(calls.indexNow).toHaveLength(2)
+  })
+
   it('cleans titles: trimmed, control characters out, length capped', () => {
     expect(cleanText('  Moon\u0007  base ', 60)).toBe('Moon base')
     expect(cleanText('x'.repeat(61), 60)).toBeNull()

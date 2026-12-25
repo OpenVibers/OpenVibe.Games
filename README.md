@@ -263,7 +263,12 @@ Platform environment (all optional; service calls need `OV_OAUTH_CLIENT_SECRET`)
 | `GAMES_CREATOR_WORLDS_PER_PERSON`  | Worlds one account keeps (default 5)                                                       |
 | `GAMES_CREATOR_WORLD_IDLE_SECONDS` | An empty creator world stops after this long (default 180)                                 |
 | `GAMES_CREATOR_WORLD_PLAYERS`      | Players per creator world (default 16)                                                     |
+| `INDEXNOW_KEY`                     | Optional 8–128 alphanumeric key in `/etc/openvibe/games.env`; unset or invalid disables IndexNow |
 | `GAMES_CREATOR_SCRIPTS`            | `1` runs creator worlds' own scripts in their rooms (QuickJS sandbox; off by default)      |
+
+With `INDEXNOW_KEY` set, Games serves `/<key>.txt` and queues the canonical world page plus
+`/sitemap.xml` after a public publish or public title/summary change commits. Draft, hidden and
+unchanged worlds never queue. OpenVibe.Shared batches the notifications without delaying writes.
 
 ## Capabilities
 
