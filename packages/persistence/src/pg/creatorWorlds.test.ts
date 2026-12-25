@@ -1,6 +1,10 @@
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { sql } from 'openvibe-sdk/db'
-import { openTestDb } from '../testing.js'
+import { createTestDb } from 'openvibe-sdk/testing'
+import { MIGRATIONS_DIR, openTestDb } from '../testing.js'
 import { openPgStore } from './pgStore.js'
 import { createIdentityRepository } from './platformRepositories.js'
 import { WORLD_VERSIONS_KEPT, createCreatorWorldStore, mapRevision } from './creatorWorlds.js'
@@ -234,7 +238,7 @@ describe('creator worlds store', () => {
     const bad = [{ id: 'counter', version: '1.1.0' }]
     await store.saveScripts(world.id, good, 2)
     expect((await store.update(world.id, { status: 'published' }, 3))?.version).toBe(1)
-    // The release before migration 0027 kept version 1 without its scripts.
+    // The release before migration 0030 kept version 1 without its scripts.
     await db.exec(
       sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
     )
@@ -271,5 +275,29 @@ describe('creator worlds store', () => {
       [2, null],
       [1, null],
     ])
+  })
+
+  it("a database that already ran main's migration 0028 still takes the version scripts column", async () => {
+    // The migration runner refuses a migration numbered below one already applied, so the version
+    // scripts column must be numbered after 0028 (the haul world version), which main applied first.
+    const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql'))
+    const mine = files.filter((f) => f.endsWith('_world_version_scripts.sql'))
+    expect(mine).toHaveLength(1)
+    const before = files.filter((f) => f <= '0028_haul_world_version.sql' && !mine.includes(f))
+    expect(before).toContain('0028_haul_world_version.sql')
+    const dir = mkdtempSync(join(tmpdir(), 'games-migrations-'))
+    for (const f of before) copyFileSync(join(MIGRATIONS_DIR, f), join(dir, f))
+    const test = await createTestDb({ migrations: dir, store: 'pglite', service: 'games' })
+    try {
+      await test.db.migrate({ dir: MIGRATIONS_DIR })
+      const column = await test.db.many(
+        sql`SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'creator_world_versions' AND column_name = 'scripts'`,
+      )
+      expect(column).toHaveLength(1)
+    } finally {
+      await test.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

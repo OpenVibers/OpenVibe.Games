@@ -412,8 +412,13 @@ async function main(): Promise<void> {
       ...(config.placeId === 'scraplandia'
         ? {
             playerJoined: (key: string) => progressWriter.submitJoined(key),
-            haulExtracted: (key: string, extractionId: string, name: string, score: number) =>
-              progressWriter.submitHaul(extractionId, key, name, score),
+            haulExtracted: (
+              key: string,
+              extractionId: string,
+              name: string,
+              score: number,
+              worldVersion: string,
+            ) => progressWriter.submitHaul(extractionId, key, name, score, worldVersion),
             milestone: (key: string, milestone: Milestone) =>
               progressWriter.submitMilestone(key, milestone),
           }
@@ -486,8 +491,13 @@ async function main(): Promise<void> {
           ...(config.placeId === 'scraplandia'
             ? {
                 playerJoined: (key: string) => progressWriter.submitJoined(key),
-                haulExtracted: (key: string, extractionId: string, name: string, score: number) =>
-                  progressWriter.submitHaul(extractionId, key, name, score),
+                haulExtracted: (
+                  key: string,
+                  extractionId: string,
+                  name: string,
+                  score: number,
+                  worldVersion: string,
+                ) => progressWriter.submitHaul(extractionId, key, name, score, worldVersion),
                 milestone: (key: string, milestone: Milestone) =>
                   progressWriter.submitMilestone(key, milestone),
               }
@@ -595,8 +605,13 @@ async function main(): Promise<void> {
         ...(secondaryPlace === 'scraplandia'
           ? {
               playerJoined: (key: string) => progressWriter.submitJoined(key),
-              haulExtracted: (key: string, extractionId: string, name: string, score: number) =>
-                progressWriter.submitHaul(extractionId, key, name, score),
+              haulExtracted: (
+                key: string,
+                extractionId: string,
+                name: string,
+                score: number,
+                worldVersion: string,
+              ) => progressWriter.submitHaul(extractionId, key, name, score, worldVersion),
               milestone: (key: string, milestone: Milestone) =>
                 progressWriter.submitMilestone(key, milestone),
             }
