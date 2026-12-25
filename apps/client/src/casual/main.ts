@@ -1,9 +1,10 @@
 /**
  * The casual games' page (plan T22): /play/<game>. It starts from an ad or a shared link with no sign-in wall: the
  * browser's Games guest token is the identity until the player signs in with the navbar, and the save moves into
- * their account then. The link's `src` and `c` (the campaign) go to the server once, with the first visit.
+ * their account then. The link's `src` and `c` (the campaign) go to the server once, with the first visit, unless
+ * the browser asks not to be tracked.
  */
-import { CASUAL_GAMES, idlePending, packDigest } from '@openvibe/casual'
+import { CASUAL_GAMES, campaignOf, idlePending, packDigest } from '@openvibe/casual'
 import './casual.css'
 import { App } from './app.js'
 import { ApiError, CasualApi } from './api.js'
@@ -26,9 +27,13 @@ async function boot(): Promise<void> {
     return
   }
   const params = new URLSearchParams(location.search)
-  const src = params.get('src')
-  const campaign = params.get('c')
-  if (src || campaign) {
+  // A browser that asks not to be tracked (Global Privacy Control or Do Not Track) sends no campaign at all.
+  const nav = navigator as Navigator & { globalPrivacyControl?: boolean }
+  const { source: src, campaign } = campaignOf(
+    { src: params.get('src'), c: params.get('c') },
+    nav.globalPrivacyControl === true || nav.doNotTrack === '1',
+  )
+  if (params.has('src') || params.has('c')) {
     // The campaign is recorded with the first visit; a shared or bookmarked link stays clean.
     params.delete('src')
     params.delete('c')

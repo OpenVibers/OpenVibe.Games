@@ -6,6 +6,7 @@ import {
   CREATOR_WORLD_ID,
   creatorMapIssues,
   creatorScriptsOf,
+  spawnOnGround,
   starterCreatorMap,
   parseMapFile,
   type MapFileV2,
@@ -680,6 +681,17 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
             })
         }
         patch.status = status as CreatorWorldStatus
+        // The owner's first step from draft to public: a world whose players would start in the water stays a draft.
+        // Staff putting back a world they took down, and publishing again, pass as before.
+        if (mine && status === 'published' && world.status === 'draft') {
+          const stored = await opts.store.map(id)
+          const parsed = parseMapFile(stored?.map ?? null)
+          if (!parsed.ok || !spawnOnGround(parsed.map))
+            fail(422, 'spawn_not_on_ground', {
+              detail:
+                'Players would start in the water. Open the editor, put the Spawn point on ground, save, then publish.',
+            })
+        }
       }
       const updated = await withEvents(async (enqueue, t) => {
         const next = await opts.store.update(id, patch, now())

@@ -1774,6 +1774,27 @@ section('W. Painting imported models')
         return probeOf(pg, (p) => p.collab())
       }
 
+      /**
+       * Let the canvas catch up with the layout before taking a screen point.
+       * Choosing the paint tool shows the brush strip under the canvas, which
+       * makes the canvas shorter, but Babylon only learns that from the
+       * ResizeObserver (engine.resize), which runs in a later rendering step.
+       * Until then the drawing buffer keeps the old height (832×490 for a
+       * 832×434 canvas): worldToScreen and pickIdAt both use the old size and
+       * agree with each other, while the real pointer lands up to 50px away
+       * once the resize has happened, and a stroke aimed at a small model
+       * paints the floor instead. ResizeObserver callbacks run after the
+       * frame's animation callbacks, so by the second frame the engine has the
+       * new size.
+       */
+      const viewportLaidOut = (): Promise<void> =>
+        pg.evaluate(
+          () =>
+            new Promise<void>((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => done())),
+            ),
+        )
+
       const uvModel = await probeArgs(
         pg,
         ([p, bytes]) => p.importModelBytes('quad.glb', bytes as unknown as number[]),
@@ -1794,6 +1815,7 @@ section('W. Painting imported models')
       await probeOf(pg, (p) => p.setToolByName('paint'))
       await probeOf(pg, (p) => p.setPaintTexture('wood_planks'))
       await pg.waitForTimeout(200)
+      await viewportLaidOut()
       await canvasSettled()
       const at = (await probeArgs(
         pg,
@@ -1869,6 +1891,7 @@ section('W. Painting imported models')
       const bare = await place(bareModel!, 700, 480)
       await probeOf(pg, (p) => p.setToolByName('paint'))
       await pg.waitForTimeout(150)
+      await viewportLaidOut()
       await canvasSettled()
       const bareAt = (await probeArgs(
         pg,
