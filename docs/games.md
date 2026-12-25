@@ -60,7 +60,10 @@ recorded before migration 0026 have none and name none.
 `game_best_scores` holds each player's all-time best; weekly bests come from the results table.
 Scraplandia hauls are stored one row per extraction in `game_hauls`, keyed by account and
 extraction event; its leaderboard ranks by the sum of haul points in the period rather than a
-single best. `game_achievements` stores one unlock per game, criterion and player. Local guest
+single best. Each haul keeps `world_version`, the content digest the room ran at the extraction (the one a client
+must match in `hello`): the extraction message says "World version v2-…", a guest's hauls keep it when they sign in,
+and the account export's `game-hauls.json` carries it. Hauls from before migration 0028 have none (null), never a
+guess. Play's haul board has no version field, so what is posted to Play is unchanged. `game_achievements` stores one unlock per game, criterion and player. Local guest
 keys are SHA-256 hashes as for characters; Network subjects remain canonical. No score is written
 until the server confirms a round or extraction. `GET /api/v1/games/:game/leaderboard?period=all|week&page=1`
 reads the game's board on OpenVibe.Play (below): 25 entries per page (`rank`, `name`, `score`, `signedIn`, with
@@ -83,6 +86,12 @@ five (`GAMES_CREATOR_WORLDS_PER_PERSON`). A world is made at `/worlds`, built in
   play area (160 m square in 2 m cells, id `ground`). A map's terrain objects are its ground; a blank map has only the
   safety floor, 1.5 m under the sea, so worlds made before 2026-10-27 from an empty map put their players in the water
   until a terrain patch is added in the editor.
+- **Publishing needs ground under the spawn:** the owner's first step from draft to published is refused with 422
+  `spawn_not_on_ground` when the Spawn point stands on nothing above the sea (`spawnOnGround()`: terrain above the
+  water, or a static floor under it), and `/worlds` shows how to fix it. "Under" means at or below the spawn: a
+  spawn inside or beneath the ground or a floor falls through it. Each terrain and piece is measured where physics
+  puts it (turned, scaled, on the collision triangles). Already published worlds, publishing again
+  and staff putting a world back are not checked.
 - **Editing:** the owner alone, over `PUT /api/worlds/:id/map`, with no collaboration socket (`/editor-ws` stays
   staff-only). Creator maps use the built-in materials: no uploaded textures, models or paint masks (they wait for
   the Pics safety pipeline), and smaller limits than staff maps (`CREATOR_MAP_LIMITS`: 2 MB, 4,000 statics, 16

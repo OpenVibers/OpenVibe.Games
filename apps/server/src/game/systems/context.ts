@@ -85,8 +85,17 @@ export interface GameIntegrations {
    * score on record yet. Used to tell a player their own best after a round, never to rank anyone.
    */
   bestScore?: (key: string) => Promise<number | null>
-  /** Called for a server-confirmed extraction haul (Scraplandia). Never accepts a client message. */
-  haulExtracted?: (key: string, extractionId: string, name: string, score: number) => void
+  /**
+   * Called for a server-confirmed extraction haul (Scraplandia). Never accepts a client message. `worldVersion` is the
+   * content digest the room ran at the extraction, so the haul names the version it was made on.
+   */
+  haulExtracted?: (
+    key: string,
+    extractionId: string,
+    name: string,
+    score: number,
+    worldVersion: string,
+  ) => void
   /** A server-confirmed milestone past the first haul (Scraplandia): a contract, a harvest, a skill level. */
   milestone?: (key: string, milestone: Milestone) => void
   /** Durable lifecycle/progression events through the outbox. */

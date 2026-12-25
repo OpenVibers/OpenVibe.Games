@@ -181,6 +181,72 @@ describe('game progression', () => {
     expect(await haulTotals(db)).toEqual([150, 10])
   })
 
+  it('keeps the world version of each haul through the writer, sign-in and the export', async () => {
+    const store = await openTestStore()
+    const guest = 'guest-haul-key'
+    const subject = 'usr_01JABCDEFGHJKMNPQRSTVWXYZ1'
+    await store.players.upsert({
+      id: 'guest-hauler',
+      token: guest,
+      name: 'Guest',
+      pos: [0, 1, 0],
+      yaw: 0,
+      inventory: { size: 24, hotbar: 6, slots: [] },
+      skills: {},
+      friends: [],
+      appearance: null,
+      charSlot: 0,
+      armor: null,
+      reputation: {},
+      unlocks: [],
+      activeJob: null,
+      stats: null,
+      updatedAt: 1,
+    })
+    // A haul recorded before versions were kept (the release running now) has none.
+    await recordHaul(store.db, guest, 'old', 'Guest', 10, 50)
+    const writer = new GameProgressWriter(store.db, (error) => {
+      throw error
+    })
+    // Two hauls on two versions (a mod changed the room's content in between), and one extraction reported twice:
+    // the version is the one fixed at the extraction, and the second report changes nothing.
+    writer.submitHaul('e1', guest, 'Guest', 40, 'v2-aaaa0001')
+    writer.submitHaul('e2', guest, 'Guest', 30, 'v2-bbbb0002')
+    writer.submitHaul('e2', guest, 'Guest', 30, 'v2-cccc0003')
+    await writer.stop()
+    // A retry of an already written extraction keeps the first row and its version.
+    await recordHaul(store.db, guest, 'e1', 'Guest', 40, 999, 'v2-dddd0004')
+    // An empty version is stored as none, not as a version called "".
+    await recordHaul(store.db, guest, 'e3', 'Guest', 5, 60, '')
+    const versions = async (key: string) =>
+      Object.fromEntries(
+        (
+          await store.db.many<{ extraction_id: string; world_version: string | null }>(
+            sql`SELECT extraction_id, world_version FROM game_hauls WHERE account_key = ${accountKey(key)}`,
+          )
+        ).map((row) => [row.extraction_id, row.world_version]),
+      )
+    expect(await versions(guest)).toEqual({
+      old: null,
+      e1: 'v2-aaaa0001',
+      e2: 'v2-bbbb0002',
+      e3: null,
+    })
+    // Signing in moves the guest's hauls with their versions.
+    expect((await store.identity.adoptGuestCharacter(guest, subject, 200)).moved).toBe(1)
+    expect(await versions(guest)).toEqual({})
+    expect(await versions(subject)).toEqual({
+      old: null,
+      e1: 'v2-aaaa0001',
+      e2: 'v2-bbbb0002',
+      e3: null,
+    })
+    const exported = await store.identity.exportSubject(subject)
+    expect(
+      Object.fromEntries(exported.gameHauls.map((h) => [h.extraction_id, h.world_version])),
+    ).toEqual({ old: null, e1: 'v2-aaaa0001', e2: 'v2-bbbb0002', e3: null })
+  })
+
   it('unlocks haul achievements after a recorded haul', async () => {
     const db = await openTestDb()
     const now = Date.UTC(2026, 9, 11, 12)
@@ -254,6 +320,12 @@ describe('game progression', () => {
       stats: null,
       updatedAt: 1,
     })
+    // The first submit starts the flush and holds it, so the next rounds wait in the queue.
+    writer.submit(
+      '0:later',
+      [{ key: 'guest-other', name: 'Other', score: 6, rank: 1 }],
+      'v2-99887766',
+    )
     writer.submit(
       '0:versioned',
       [
@@ -262,11 +334,14 @@ describe('game progression', () => {
       ],
       'v2-0a1b2c3d',
     )
+    // A second report of a queued round cannot move its version (the table keeps its first rows).
     writer.submit(
-      '0:later',
-      [{ key: 'guest-other', name: 'Other', score: 6, rank: 1 }],
-      'v2-99887766',
+      '0:versioned',
+      [{ key: guest, name: 'Guest', score: 9, rank: 1 }],
+      'v2-ffffffff',
     )
+    // An empty version is "not recorded", never stored as a version.
+    writer.submit('0:blank', [{ key: 'guest-other', name: 'Other', score: 3, rank: 1 }], '')
     await writer.stop()
     await recordRound(
       store.db,
@@ -283,6 +358,7 @@ describe('game progression', () => {
       'v2-99887766',
     )
     expect((await roundRows(store.db, 'salvage-rush', '0:older'))[0]?.worldVersion).toBeNull()
+    expect((await roundRows(store.db, 'salvage-rush', '0:blank'))[0]?.worldVersion).toBeNull()
 
     expect((await store.identity.adoptGuestCharacter(guest, subject, 200)).moved).toBe(1)
     const adopted = (await roundRows(store.db, 'salvage-rush', '0:versioned')).find(

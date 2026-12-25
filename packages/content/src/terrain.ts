@@ -1,3 +1,4 @@
+import { qfromEuler, qidentity, qrotateVecInv, quat, vec3 } from '@openvibe/shared'
 import type { SurfaceMaterialData } from './surface.js'
 import type { FaceStyle, LogicDef, PointDef, StaticBody, WorldDef, ZoneDef } from './schema/world.js'
 
@@ -270,6 +271,76 @@ function sampleOverride(map: MapOverride, x: number, z: number): number | null {
     if (h === null || ph > h) h = ph
   }
   return h
+}
+
+/** Height on a patch grid where physics has it: each cell is the two triangles buildPatchGrid makes of it. */
+function triangleGrid(
+  heights: Float32Array,
+  sub: number,
+  halfExtent: number,
+  x: number,
+  z: number,
+): number {
+  const cell = (halfExtent * 2) / sub
+  const fx = Math.min(Math.max((x + halfExtent) / cell, 0), sub - 1e-6)
+  const fz = Math.min(Math.max((z + halfExtent) / cell, 0), sub - 1e-6)
+  const ix = Math.floor(fx)
+  const iz = Math.floor(fz)
+  const tx = fx - ix
+  const tz = fz - iz
+  const w = sub + 1
+  const h00 = heights[iz * w + ix] ?? 0
+  const h10 = heights[iz * w + ix + 1] ?? 0
+  const h01 = heights[(iz + 1) * w + ix] ?? 0
+  const h11 = heights[(iz + 1) * w + ix + 1] ?? 0
+  // The cell is cut along its (ix+1, iz)–(ix, iz+1) diagonal.
+  return tx + tz <= 1
+    ? h00 + tx * (h10 - h00) + tz * (h01 - h00)
+    : h11 + (1 - tx) * (h01 - h11) + (1 - tz) * (h10 - h11)
+}
+
+/**
+ * The highest level terrain at (x, z) that is not above `ceiling`, or null where none is: what a player let go at
+ * height `ceiling` comes down on. Unlike the ground sampler above it measures what physics collides with: each
+ * patch moved, turned (its yaw too) and scaled the way MapTerrainLayer builds its body, on the collision triangles.
+ * A spawn under the ground is not on it: from below a terrain lets a player fall through.
+ */
+export function mapTerrainFloorAt(
+  map: MapOverride,
+  x: number,
+  z: number,
+  ceiling: number,
+): number | null {
+  let best: number | null = null
+  const q = quat()
+  const local = vec3(0, 0, 0)
+  const up = vec3(0, 0, 0)
+  for (const p of map.terrains ?? []) {
+    if (p.rot && (Math.abs(p.rot[0]) > 0.02 || Math.abs(p.rot[2]) > 0.02)) continue
+    const sx = p.scale?.[0] ?? 1
+    const sy = p.scale?.[1] ?? 1
+    const sz = p.scale?.[2] ?? 1
+    if (sx === 0 || sz === 0) continue
+    if (p.rot) qfromEuler(q, p.rot[0], p.rot[1], p.rot[2])
+    else qidentity(q)
+    qrotateVecInv(up, q, vec3(0, 1, 0))
+    // Where the vertical line through (x, z) meets the surface: exact for a level patch, a few steps for a slight tilt.
+    let y = p.origin[1]
+    let inside = true
+    for (let step = 0; step < 4; step++) {
+      qrotateVecInv(local, q, vec3(x - p.origin[0], y - p.origin[1], z - p.origin[2]))
+      const lx = local.x / sx
+      const lz = local.z / sz
+      if (Math.abs(lx) > p.halfExtent || Math.abs(lz) > p.halfExtent) {
+        inside = false
+        break
+      }
+      y += (triangleGrid(p.heights, p.sub, p.halfExtent, lx, lz) * sy - local.y) / up.y
+    }
+    if (!inside || !Number.isFinite(y) || y > ceiling) continue
+    if (best === null || y > best) best = y
+  }
+  return best
 }
 
 /**
