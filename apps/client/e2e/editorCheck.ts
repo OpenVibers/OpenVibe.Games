@@ -1918,15 +1918,18 @@ section('W. Painting imported models')
         bare,
       )) as [number, number]
       // The pointer must really reach the UV-less model before anything is painted
-      // on it. The scene is still settling after the placement - the camera moves
-      // to the new object and the mesh arrives a moment later - and until the
-      // pointer hits the model the stroke is recorded nowhere at all. So the
-      // projection is taken again and again until the model answers the pick, and
-      // the stroke is put on a pixel where only this model stands.
+      // on it. The scene is still settling after the placement - the paint strip
+      // has just shrunk the canvas and the drawing buffer follows a frame later
+      // (see canvasInSync), and the mesh arrives a moment after that - and until
+      // the pointer hits the model the stroke is recorded nowhere at all. So the
+      // projection is taken again and again, on a settled canvas, until the model
+      // answers the pick, and the stroke is put on a pixel where only this model
+      // stands.
       let paintAt: [number, number] = bareAt
       let bareHit = ''
       const bareDeadline = Date.now() + 20_000
       while (Date.now() < bareDeadline) {
+        await canvasInSync(pg)
         const at = (await probeArgs(
           pg,
           ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
