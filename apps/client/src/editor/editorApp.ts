@@ -945,6 +945,7 @@ export async function bootEditor(): Promise<void> {
       worldId,
       token: editorToken,
       isDirty: () => saveController.isDirty(),
+      revision: () => saveController.revision(),
       onRestored: () => saveController.pollRemote(),
       setMessage: (m) => ui.setMessage(m),
     })

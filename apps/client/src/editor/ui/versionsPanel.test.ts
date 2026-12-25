@@ -19,35 +19,49 @@ const v = (version: number, live = false): WorldVersion => ({
   live,
 })
 
-/** A fake server: the versions list, the caller's role, and the restore that makes the put back version the newest. */
+/**
+ * A fake server: the versions list, the caller's role, and the restore that makes the put back version the newest.
+ * Like the real route it needs If-Match with the map's current revision (428 without, 409 for a stale one).
+ */
 function server(role: 'owner' | 'editor', start: WorldVersion[], restore = 200) {
   let versions = start
-  const calls: { url: string; method: string; auth: string }[] = []
+  let revision = 'rev-a'
+  const calls: { url: string; method: string; auth: string; ifMatch?: string }[] = []
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   const fetch = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input)
     const headers = (init.headers ?? {}) as Record<string, string>
-    calls.push({ url, method: init.method ?? 'GET', auth: headers['authorization'] ?? '' })
+    calls.push({
+      url,
+      method: init.method ?? 'GET',
+      auth: headers['authorization'] ?? '',
+      ...(headers['if-match'] !== undefined ? { ifMatch: headers['if-match'] } : {}),
+    })
     if (url === `/api/worlds/${WORLD}/versions`) return json(200, { versions })
     if (url === `/api/worlds/${WORLD}/team`) return json(200, { role })
     const m = /\/versions\/(\d+)\/restore$/.exec(url)
     if (m && init.method === 'POST') {
       if (restore !== 200) return json(restore, { error: 'version_not_found' })
-      const next = (versions[0]?.version ?? 0) + 1
-      versions = [v(next, true), ...versions.map((x) => ({ ...x, live: false }))]
-      return json(200, { id: WORLD, version: next })
+      if (!headers['if-match']) return json(428, { error: 'revision_required', revision })
+      if (headers['if-match'] !== revision) return json(409, { error: 'stale_revision', revision })
+      revision = `rev-${next(versions)}`
+      const n = next(versions)
+      versions = [v(n, true), ...versions.map((x) => ({ ...x, live: false }))]
+      return json(200, { id: WORLD, version: n })
     }
     return json(404, { error: 'not_found' })
   }) as unknown as typeof globalThis.fetch
   return { fetch, calls }
 }
+const next = (versions: WorldVersion[]) => (versions[0]?.version ?? 0) + 1
 
 function panel(over: Partial<VersionsPanelOptions> & { fetch: typeof fetch }) {
   const opts: VersionsPanelOptions = {
     worldId: WORLD,
     token: () => 'tok',
     isDirty: () => false,
+    revision: () => 'rev-a',
     onRestored: vi.fn(),
     setMessage: vi.fn(),
     confirm: () => true,
@@ -202,6 +216,7 @@ describe('VersionsPanel', () => {
       url: `/api/worlds/${WORLD}/versions/1/restore`,
       method: 'POST',
       auth: 'Bearer tok',
+      ifMatch: 'rev-a',
     })
     expect(opts.onRestored).toHaveBeenCalledWith(1)
     expect(opts.setMessage).toHaveBeenCalledWith('↩ version 1 is back')
@@ -210,6 +225,19 @@ describe('VersionsPanel', () => {
       'Version 1 is back, as the newest version.',
     )
     expect(backButton(1)?.disabled).toBe(false)
+  })
+
+  it('sends the loaded revision, so a stale editor is refused and loads nothing', async () => {
+    const api = server('owner', [v(2, true), v(1)])
+    const { panel: p, opts } = panel({ fetch: api.fetch, revision: () => 'rev-old' })
+    await p.load()
+    await p.restore(1)
+    expect(api.calls.find((c) => c.method === 'POST')?.ifMatch).toBe('rev-old')
+    expect(opts.onRestored).not.toHaveBeenCalled()
+    expect(rows().map((r) => r.dataset['version'])).toEqual(['2', '1'])
+    expect(root.querySelector('.versions-status')?.textContent).toBe(
+      'That did not work: stale_revision.',
+    )
   })
 
   it('never throws away unsaved edits: a dirty editor is asked to save first', async () => {

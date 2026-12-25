@@ -184,14 +184,41 @@ describe('/api/worlds', () => {
     const path = `/api/worlds/${id}/versions/1/restore`
     expect((await call('POST', path)).status).toBe(401)
     expect((await call('POST', path, 'lee')).status).toBe(404)
-    expect((await call('POST', `/api/worlds/${id}/versions/9/restore`, 'kim')).body.error).toBe(
-      'version_not_found',
-    )
+    const etag = String((await call('GET', `/api/worlds/${id}/map`, 'kim')).etag)
+    const ifMatch = { 'if-match': etag }
+    expect(
+      (await call('POST', `/api/worlds/${id}/versions/9/restore`, 'kim', undefined, ifMatch)).body
+        .error,
+    ).toBe('version_not_found')
     expect((await call('DELETE', `/api/worlds/${id}/versions`, 'kim')).status).toBe(405)
+    // The revision the owner replaces is required.
+    const bare = await call('POST', path, 'kim')
+    expect(bare.status).toBe(428)
+    expect(bare.body.error).toBe('revision_required')
     const applied = calls.applied.length
-    const restored = await call('POST', path, 'kim')
+    // Putting back the version the world has now changes nothing: same version, same ETag, no reload.
+    const same = await call(
+      'POST',
+      `/api/worlds/${id}/versions/2/restore`,
+      'kim',
+      undefined,
+      ifMatch,
+    )
+    expect(same.status).toBe(200)
+    expect(same.body).toMatchObject({ version: 2 })
+    expect(same.etag).toBe(etag)
+    expect(calls.applied.length).toBe(applied)
+    const restored = await call('POST', path, 'kim', undefined, ifMatch)
     expect(restored.status).toBe(200)
     expect(restored.body).toMatchObject({ version: 3, status: 'published' })
+    expect(restored.etag).not.toBe(etag)
+    // The page that restored once is stale now.
+    const stale = await call('POST', path, 'kim', undefined, ifMatch)
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({
+      error: 'stale_revision',
+      revision: restored.etag?.replace(/"/g, ''),
+    })
     // The running world gets it at once, and the put-back map is the newest version.
     expect(calls.applied.length).toBe(applied + 1)
     expect((await call('GET', `/api/worlds/${id}/map`)).body.spawn).toEqual([1, 1, 1])
@@ -204,6 +231,35 @@ describe('/api/worlds', () => {
       [2, false],
       [1, false],
     ])
+  })
+
+  it('never puts a version over an unpublished draft, with a stale or the current revision', async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Draft base' })).body.id)
+    // Published on ground: a first publish of a map that would drop players in the water stays a draft.
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', { ...starterCreatorMap(), spawn: [5, 1, 5] })
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(
+      200,
+    )
+    const published = String((await call('GET', `/api/worlds/${id}/map`, 'kim')).etag)
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })
+    const draft = await call('PUT', `/api/worlds/${id}/map`, 'kim', {
+      ...emptyMapV2(),
+      spawn: [77, 1, 77],
+    })
+    const applied = calls.applied.length
+    const path = `/api/worlds/${id}/versions/1/restore`
+    const stale = await call('POST', path, 'kim', undefined, { 'if-match': published })
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ error: 'stale_revision', revision: draft.body.revision })
+    const current = await call('POST', path, 'kim', undefined, { 'if-match': String(draft.etag) })
+    expect(current.status).toBe(409)
+    expect(current.body.error).toBe('draft_not_kept')
+    // The draft is untouched and the running world was not reloaded.
+    const map = await call('GET', `/api/worlds/${id}/map`, 'kim')
+    expect(map.body.spawn).toEqual([77, 1, 77])
+    expect(map.etag).toBe(draft.etag)
+    expect(calls.applied.length).toBe(applied)
   })
 
   it("puts a version's scripts back with it, and a running world restarts to run them", async () => {
@@ -232,13 +288,18 @@ describe('/api/worlds', () => {
     // Version 1 had none: putting it back takes the script out and restarts the world instead of reloading its map.
     const restarts = calls.scripts.length
     const applied = calls.applied.length
-    const restored = await call('POST', `/api/worlds/${id}/versions/1/restore`, 'kim')
+    const seen = String((await call('GET', `/api/worlds/${id}/map`, 'kim')).etag)
+    const restored = await call('POST', `/api/worlds/${id}/versions/1/restore`, 'kim', undefined, {
+      'if-match': seen,
+    })
     expect(restored.body).toMatchObject({ version: 3 })
     expect(calls.scripts.slice(restarts)).toEqual([id])
     expect(calls.applied.length).toBe(applied)
     expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([])
     // Version 2 again: the script comes back.
-    await call('POST', `/api/worlds/${id}/versions/2/restore`, 'kim')
+    await call('POST', `/api/worlds/${id}/versions/2/restore`, 'kim', undefined, {
+      'if-match': String(restored.etag),
+    })
     expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([hello])
     expect(calls.scripts.slice(restarts)).toEqual([id, id])
   })

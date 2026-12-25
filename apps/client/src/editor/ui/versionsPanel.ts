@@ -2,7 +2,9 @@
  * The dock's Versions tab, in a creator world only (/editor?world=<id>): the world's kept published versions, newest
  * first, and for its owner a "Put back" on each older one. Reads GET /api/worlds/:id/versions and the caller's role
  * from GET /api/worlds/:id/team; puts one back with POST /api/worlds/:id/versions/:n/restore (owner only, the server
- * checks). After a put back the editor loads the restored map through `onRestored`, so it never holds a stale copy.
+ * checks). The put back sends the revision of the map the editor has loaded as If-Match, so a stale editor gets 409
+ * instead of replacing newer work. After a put back the editor loads the restored map through `onRestored`, so it never
+ * holds a stale copy.
  */
 
 export interface WorldVersion {
@@ -20,6 +22,8 @@ export interface VersionsPanelOptions {
   token: () => string
   /** Unsaved edits would be lost when the restored map loads, so a put back waits for them. */
   isDirty: () => boolean
+  /** The revision of the map the editor has loaded (its ETag): the server refuses a put back over any other. */
+  revision: () => string
   /** The server has the restored map: load it into the editor. */
   onRestored: (version: number) => Promise<void> | void
   setMessage: (m: string) => void
@@ -54,7 +58,10 @@ export class VersionsPanel {
     const resp = await (this.opts.fetch ?? fetch)(path, {
       ...init,
       cache: 'no-store',
-      headers: token ? { authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...(init.headers as Record<string, string> | undefined),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
     })
     const body = (await resp.json().catch(() => ({}))) as { error?: string; detail?: string }
     if (!resp.ok) throw new Error(body.detail ?? body.error ?? `HTTP ${resp.status}`)
@@ -110,7 +117,11 @@ export class VersionsPanel {
     this.busy = true
     this.render()
     try {
-      await this.api(`${this.base}/versions/${version}/restore`, { method: 'POST' })
+      const revision = this.opts.revision()
+      await this.api(`${this.base}/versions/${version}/restore`, {
+        method: 'POST',
+        headers: revision ? { 'if-match': revision } : {},
+      })
       await this.opts.onRestored(version)
       this.opts.setMessage(`↩ version ${version} is back`)
       await this.load()
