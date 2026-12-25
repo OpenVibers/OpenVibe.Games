@@ -56,7 +56,7 @@ default place; Salvage Rush currently uses the map in its built-in content pack.
 Completed results are stored in `game_round_results`, keyed by game, round and account key.
 Each row also keeps `world_version`, the content digest the room ran when the round ended (the
 one a client must match in `hello`), and a round's result page shows it on every board row; rows
-recorded before migration 0026 have none and name none.
+recorded before migration 0030 have none and name none.
 `game_best_scores` holds each player's all-time best; weekly bests come from the results table.
 Scraplandia hauls are stored one row per extraction in `game_hauls`, keyed by account and
 extraction event; its leaderboard ranks by the sum of haul points in the period rather than a
