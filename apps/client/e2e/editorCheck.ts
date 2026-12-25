@@ -186,6 +186,7 @@ type Probe = {
   transformOf: (id: string) => { position: number[]; rotation: number[] | null } | null
   worldToScreen: (p: number[]) => [number, number]
   setToolByName: (t: string) => void
+  drawingSize: () => { render: number[]; canvas: number[] }
   selectByIds: (ids: string[]) => void
   /** Collaboration state; `owns` is the selected ids whose edit lock this editor holds. */
   collab: () => { connected: boolean; owns: string[] }
@@ -1817,8 +1818,20 @@ section('W. Painting imported models')
         second,
       })
 
-      // Paint the FIRST instance only.
-      await probeOf(pg, (p) => p.setToolByName('paint'))
+      // Paint the FIRST instance only. Picking the brush brings up its row,
+      // which shrinks the canvas; in the same task, before any frame or
+      // resize callback could run, the render buffer must already follow it,
+      // or the stroke lands beside where the model was projected.
+      const sized = await probeOf(pg, (p) => {
+        p.setToolByName('paint')
+        return p.drawingSize()
+      })
+      ok(
+        'the drawing surface follows the canvas the moment the brush row appears',
+        Math.abs(sized.render[0]! - sized.canvas[0]!) <= 1 &&
+          Math.abs(sized.render[1]! - sized.canvas[1]!) <= 1,
+        sized,
+      )
       await probeOf(pg, (p) => p.setPaintTexture('wood_planks'))
       await pg.waitForTimeout(200)
       await viewportLaidOut()

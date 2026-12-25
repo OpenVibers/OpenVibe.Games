@@ -11,6 +11,7 @@ import {
   recordHaul,
   recordJoined,
   recordRound,
+  roundRows,
 } from './progression.js'
 
 // The boards are OpenVibe.Play's (platform/playBoards.ts); these read what the local tables recorded for it.
@@ -292,5 +293,82 @@ describe('game progression', () => {
     )
     expect(unlocked?.map((a) => a.id).sort()).toEqual(['first-contract', 'journeyman'])
     expect(committed.length).toBeGreaterThan(0)
+  })
+
+  it('records the world version each round ran on, keeps it through adoption, and leaves older rounds unnamed', async () => {
+    const store = await openTestStore()
+    const writer = new GameProgressWriter(store.db, (error) => {
+      throw error
+    })
+    const guest = 'guest-version-key'
+    const subject = 'usr_01JABCDEFGHJKMNPQRSTVWXYZ0'
+    await store.players.upsert({
+      id: 'guest-version-character',
+      token: guest,
+      name: 'Guest',
+      pos: [0, 1, 0],
+      yaw: 0,
+      inventory: { size: 24, hotbar: 6, slots: [] },
+      skills: {},
+      friends: [],
+      appearance: null,
+      charSlot: 0,
+      armor: null,
+      reputation: {},
+      unlocks: [],
+      activeJob: null,
+      stats: null,
+      updatedAt: 1,
+    })
+    // The first submit starts the flush and holds it, so the next rounds wait in the queue.
+    writer.submit(
+      '0:later',
+      [{ key: 'guest-other', name: 'Other', score: 6, rank: 1 }],
+      'v2-99887766',
+    )
+    writer.submit(
+      '0:versioned',
+      [
+        { key: guest, name: 'Guest', score: 9, rank: 1 },
+        { key: 'guest-other', name: 'Other', score: 4, rank: 2 },
+      ],
+      'v2-0a1b2c3d',
+    )
+    // A second report of a queued round cannot move its version (the table keeps its first rows).
+    writer.submit(
+      '0:versioned',
+      [{ key: guest, name: 'Guest', score: 9, rank: 1 }],
+      'v2-ffffffff',
+    )
+    // An empty version is "not recorded", never stored as a version.
+    writer.submit('0:blank', [{ key: 'guest-other', name: 'Other', score: 3, rank: 1 }], '')
+    await writer.stop()
+    await recordRound(
+      store.db,
+      'salvage-rush',
+      '0:older',
+      [{ key: guest, name: 'Guest', score: 2, rank: 1 }],
+      50,
+    )
+
+    expect(
+      (await roundRows(store.db, 'salvage-rush', '0:versioned')).map((r) => r.worldVersion),
+    ).toEqual(['v2-0a1b2c3d', 'v2-0a1b2c3d'])
+    expect((await roundRows(store.db, 'salvage-rush', '0:later'))[0]?.worldVersion).toBe(
+      'v2-99887766',
+    )
+    expect((await roundRows(store.db, 'salvage-rush', '0:older'))[0]?.worldVersion).toBeNull()
+    expect((await roundRows(store.db, 'salvage-rush', '0:blank'))[0]?.worldVersion).toBeNull()
+
+    expect((await store.identity.adoptGuestCharacter(guest, subject, 200)).moved).toBe(1)
+    const adopted = (await roundRows(store.db, 'salvage-rush', '0:versioned')).find(
+      (r) => r.accountKey === accountKey(subject),
+    )
+    expect(adopted?.worldVersion).toBe('v2-0a1b2c3d')
+    const exported = await store.identity.exportSubject(subject)
+    expect(exported.gameResults.map((r) => r.world_version ?? 'none').sort()).toEqual([
+      'none',
+      'v2-0a1b2c3d',
+    ])
   })
 })

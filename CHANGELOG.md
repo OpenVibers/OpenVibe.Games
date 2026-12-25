@@ -10,6 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Each Scraplandia haul records its world version** (plan card 85, GAMES-02): an extraction stores the content digest the room ran at that moment (migration 0028, `game_hauls.world_version`), fixed at the extraction so a mod change before the write cannot move it. The extraction message names it ("World version v2-…"), a guest's hauls keep it when they sign in, and the account export's `game-hauls.json` carries it. Older hauls have none. `progression.test.ts`, `worldEvents.test.ts`.
 
+- **Each round names the world version it was played on** (plan card 85, GAMES-02): a finished Salvage Rush round records, with every score, the content digest its room ran (migration 0026 adds `game_round_results.world_version`), and the round's result page shows it on each board row ("Rank 1 of 4 · version v2-…"). The version is fixed when the score is recorded; a row from before has none and the page names none rather than guessing. Signing in keeps it on a guest's moved rounds, and the account export includes it. Nothing new to switch on. `progression.test.ts`, `resultPage.test.ts`.
+
 - **A remix names the version it copied** (plan card 85, GAMES-02): remixing a published world records its published version number in the credit (migration 0025, `remixed_from.version` in the API), so the world page and `/worlds` say "Remix of X (version N) by Y" and later changes to X do not blur which map the remix started from. Older remixes, and an owner's copy of a map that was never published, show no number. `worldRoutes.test.ts`, `creatorWorlds.test.ts`, `searchIndex.test.ts`.
 
 - **Casual campaign numbers respect the browser's privacy signal** (plan card 162, T22): a browser that sends Global Privacy Control or Do Not Track (`Sec-GPC: 1`, `DNT: 1`, or `navigator.globalPrivacyControl`) is no longer counted under an ad link's `src` and `c`. The page does not send them, the server does not keep them, and the campaign an earlier visit left is removed from the player's save and from this browser's guest save. The page still opens straight into play, and the address bar is cleaned the same way. One rule for page and server, `campaignOf` in `@openvibe/casual`. `packages/casual/src/casual.test.ts`, `apps/server/src/casual/casual.test.ts`.
@@ -28,6 +30,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The map editor lost its collaboration session right after joining.** It sent its camera, selection and
+  lock requests as soon as the socket opened, before the server had authorized its `hello`; the server closes
+  such a socket, so whenever authorization took longer than the first camera tick the editor sat disconnected
+  for four seconds, edited without locks meanwhile, and the lock it had asked for never arrived. It now sends
+  only `hello` until the server's `welcome`, counts as connected from then on, and asks again for its
+  selection's locks (`apps/client/src/editor/collaboration/editorConnection.test.ts`). This was the intermittent
+  red in the editor e2e's model painting checks.
 - **A drag at the end of the casual game's view did nothing.** The game view (`.cg-view`) is a scroll area
   inside a page that scrolls, and it held its overscroll, so once the view reached its end a finger drag moved
   neither the view nor the page and the footer could not be reached from the game. The view now passes the drag

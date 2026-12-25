@@ -426,8 +426,8 @@ async function main(): Promise<void> {
         : {}),
       ...(config.placeId === 'salvage-rush'
         ? {
-            roundFinished: (roundId: string, results: RoundResult[]) => {
-              progressWriter.submit(`0:${roundId}`, results)
+            roundFinished: (roundId: string, results: RoundResult[], worldVersion: string) => {
+              progressWriter.submit(`0:${roundId}`, results, worldVersion)
             },
             bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
           }
@@ -505,8 +505,8 @@ async function main(): Promise<void> {
             : {}),
           ...(config.placeId === 'salvage-rush'
             ? {
-                roundFinished: (roundId: string, results: RoundResult[]) => {
-                  progressWriter.submit(`${slot}:${roundId}`, results)
+                roundFinished: (roundId: string, results: RoundResult[], worldVersion: string) => {
+                  progressWriter.submit(`${slot}:${roundId}`, results, worldVersion)
                 },
                 bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
               }
@@ -617,8 +617,8 @@ async function main(): Promise<void> {
                 progressWriter.submitMilestone(key, milestone),
             }
           : {
-              roundFinished: (roundId: string, results: RoundResult[]) =>
-                progressWriter.submit(`${slot}:${roundId}`, results),
+              roundFinished: (roundId: string, results: RoundResult[], worldVersion: string) =>
+                progressWriter.submit(`${slot}:${roundId}`, results, worldVersion),
               bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
             }),
       },
