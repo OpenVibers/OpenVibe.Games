@@ -92,8 +92,8 @@ export function createIdentityRepository(db: Db): IdentityRepository {
     `)
     await db.exec(sql`DELETE FROM game_achievements WHERE account_key = ${from}`)
     await db.exec(sql`
-      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at)
-      SELECT ${into}, extraction_id, player_name, score, finished_at
+      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at, world_version)
+      SELECT ${into}, extraction_id, player_name, score, finished_at, world_version
       FROM game_hauls WHERE account_key = ${from}
       ON CONFLICT (account_key, extraction_id) DO NOTHING
     `)
@@ -163,7 +163,7 @@ export function createIdentityRepository(db: Db): IdentityRepository {
         sql`SELECT game_id, achievement_id, unlocked_at, item_state, item_error, item_instance, item_attempts, item_updated_at FROM game_achievements WHERE account_key = ${subject} ORDER BY game_id, achievement_id`,
       )
       const gameHauls = await db.many<Record<string, unknown>>(
-        sql`SELECT extraction_id, player_name, score, finished_at FROM game_hauls WHERE account_key = ${subject} ORDER BY finished_at`,
+        sql`SELECT extraction_id, player_name, score, finished_at, world_version FROM game_hauls WHERE account_key = ${subject} ORDER BY finished_at`,
       )
       const casual = await exportCasual(db, subject)
       const creatorWorlds = await exportCreatorWorlds(db, subject)
