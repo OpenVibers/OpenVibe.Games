@@ -755,6 +755,14 @@ export async function bootEditor(): Promise<void> {
         keyOf: editorToken,
         nameOf: defaultEditorName,
         onRemoteSaved: () => void saveController.pollRemote(),
+        // A welcomed session holds nothing yet: what was selected (and its
+        // lock request) before the welcome, or while reconnecting, never
+        // reached the server, so say it again now.
+        onReady: () => {
+          lockedForSelection = []
+          connection.sendSelection(selection.ids())
+          syncSelectionLocks()
+        },
         onLockDenied: (owner) => ui.setMessage(`🔒 held by ${owner} — you have read-only access`),
         onChange: () => {
           refreshVisuals()
@@ -1038,12 +1046,11 @@ export async function bootEditor(): Promise<void> {
     placement.resetYaw()
     refreshPivot()
     ui.refreshTools()
-    // The brush row shows or hides with the tool, and it sits beside the
-    // canvas, so the canvas has just changed height. The ResizeObserver below
-    // only reports that on the next rendered frame, which under software GL
-    // is a second or more away; until then the drawing buffer keeps the old
-    // height, and a point aimed at an object lands somewhere else once it
-    // catches up. Follow the canvas now, in the same task.
+    // The brush row just appeared or went away, and the canvas changed size
+    // with it. The ResizeObserver below only catches up on a later frame;
+    // until then the render buffer, the camera's projection and every pick
+    // still use the old size, so the first stroke after picking a tool landed
+    // beside the point the cursor showed. Follow the canvas now.
     engine.resize()
     refreshVisuals()
   })

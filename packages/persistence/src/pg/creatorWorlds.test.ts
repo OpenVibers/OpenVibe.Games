@@ -224,7 +224,7 @@ describe('creator worlds store', () => {
     expect(left.n).toBe(0)
   })
 
-  it('keeps the map a world published before the versions had as version 1 (migration 0026), so its next save is version 2', async () => {
+  it('keeps the map a world published before the versions had as version 1 (migration 0031), so its next save is version 2', async () => {
     const db = await openTestDb()
     const store = createCreatorWorldStore(db)
     const world = await store.create({
@@ -235,13 +235,13 @@ describe('creator worlds store', () => {
       map: { ...MAP, spawn: [5, 1, 5] },
       now: 1,
     })
-    // As a world published before the upgrade is when migration 0026 runs: published, version 0, no versions.
+    // As a world published before the upgrade is when migration 0031 runs: published, version 0, no versions.
     await db.exec(
       sql`UPDATE creator_worlds SET status = 'published', published_at = 2 WHERE id = ${world.id}`,
     )
-    await db.query(readFileSync(join(MIGRATIONS_DIR, '0026_world_versions_backfill.sql'), 'utf8'))
+    await db.query(readFileSync(join(MIGRATIONS_DIR, '0031_world_versions_backfill.sql'), 'utf8'))
     expect(await store.get(world.id)).toMatchObject({ version: 1 })
-    await db.query(readFileSync(join(MIGRATIONS_DIR, '0026_world_versions_backfill.sql'), 'utf8'))
+    await db.query(readFileSync(join(MIGRATIONS_DIR, '0031_world_versions_backfill.sql'), 'utf8'))
     await store.saveMap(world.id, { ...MAP, spawn: [6, 1, 6] }, null, 3)
     const versions = await store.versions(world.id)
     expect(versions.map((v) => v.version)).toEqual([2, 1])

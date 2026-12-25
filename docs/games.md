@@ -54,10 +54,16 @@ leases. Room transfers remain within their place. The editor map applies to the 
 default place; Salvage Rush currently uses the map in its built-in content pack.
 
 Completed results are stored in `game_round_results`, keyed by game, round and account key.
+Each row also keeps `world_version`, the content digest the room ran when the round ended (the
+one a client must match in `hello`), and a round's result page shows it on every board row; rows
+recorded before migration 0026 have none and name none.
 `game_best_scores` holds each player's all-time best; weekly bests come from the results table.
 Scraplandia hauls are stored one row per extraction in `game_hauls`, keyed by account and
 extraction event; its leaderboard ranks by the sum of haul points in the period rather than a
-single best. `game_achievements` stores one unlock per game, criterion and player. Local guest
+single best. Each haul keeps `world_version`, the content digest the room ran at the extraction (the one a client
+must match in `hello`): the extraction message says "World version v2-…", a guest's hauls keep it when they sign in,
+and the account export's `game-hauls.json` carries it. Hauls from before migration 0028 have none (null), never a
+guess. Play's haul board has no version field, so what is posted to Play is unchanged. `game_achievements` stores one unlock per game, criterion and player. Local guest
 keys are SHA-256 hashes as for characters; Network subjects remain canonical. No score is written
 until the server confirms a round or extraction. `GET /api/v1/games/:game/leaderboard?period=all|week&page=1`
 reads the game's board on OpenVibe.Play (below): 25 entries per page (`rank`, `name`, `score`, `signedIn`, with

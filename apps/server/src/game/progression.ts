@@ -110,6 +110,8 @@ export interface RoundRow {
   score: number
   rank: number
   finishedAt: number
+  /** The world version the round ran (its content digest); null for a round recorded before versions were kept. */
+  worldVersion: string | null
 }
 
 /**
@@ -127,8 +129,9 @@ export async function roundRows(
     score: number
     rank: number
     finished_at: number
+    world_version: string | null
   }>(sql`
-    SELECT account_key, player_name, score, rank, finished_at
+    SELECT account_key, player_name, score, rank, finished_at, world_version
     FROM game_round_results
     WHERE game_id = ${game} AND round_id = ${roundId}
     ORDER BY rank ASC, score DESC, player_name ASC
@@ -139,6 +142,7 @@ export async function roundRows(
     score: Number(row.score) || 0,
     rank: Number(row.rank) || 0,
     finishedAt: Number(row.finished_at) || 0,
+    worldVersion: row.world_version ?? null,
   }))
 }
 
@@ -193,20 +197,26 @@ export async function playerBestRank(
   return (Number(rows[0]?.better) || 0) + 1
 }
 
-/** The only writer for scores; called by the server's completed-round hook. */
+/**
+ * The only writer for scores; called by the server's completed-round hook. `worldVersion` is the version of the
+ * world the round ran on, fixed when the round is recorded; null (or empty) only where none is known, and then the
+ * row says "not recorded" rather than a guess, as for hauls.
+ */
 export async function recordRound(
   db: Db,
   game: GameId,
   roundId: string,
   results: readonly RoundResult[],
   now: number,
+  worldVersion: string | null = null,
 ): Promise<void> {
+  const version = worldVersion || null
   await db.tx(async () => {
     for (const result of results) {
       const key = accountKey(result.key)
       await db.exec(sql`
-        INSERT INTO game_round_results (game_id, round_id, account_key, player_name, score, rank, finished_at)
-        VALUES (${game}, ${roundId}, ${key}, ${result.name}, ${result.score}, ${result.rank}, ${now})
+        INSERT INTO game_round_results (game_id, round_id, account_key, player_name, score, rank, finished_at, world_version)
+        VALUES (${game}, ${roundId}, ${key}, ${result.name}, ${result.score}, ${result.rank}, ${now}, ${version})
         ON CONFLICT (game_id, round_id, account_key) DO NOTHING
       `)
       await db.exec(sql`
@@ -227,7 +237,11 @@ export async function recordRound(
   })
 }
 
-/** Record one successful extraction haul (Scraplandia); zero-value extractions are not recorded. */
+/**
+ * Record one successful extraction haul (Scraplandia); zero-value extractions are not recorded. `worldVersion` is the
+ * content digest the room ran when the haul was extracted; null (or empty) only where none is known, and then the row
+ * says "not recorded" rather than a guess. A second record of the same extraction keeps the first row and its version.
+ */
 export async function recordHaul(
   db: Db,
   key: string,
@@ -235,13 +249,15 @@ export async function recordHaul(
   name: string,
   score: number,
   now: number,
+  worldVersion: string | null = null,
 ): Promise<void> {
   if (score <= 0) return
+  const version = worldVersion || null
   await db.tx(async () => {
     const account = accountKey(key)
     await db.exec(sql`
-      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at)
-      VALUES (${account}, ${extractionId}, ${name}, ${score}, ${now})
+      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at, world_version)
+      VALUES (${account}, ${extractionId}, ${name}, ${score}, ${now}, ${version})
       ON CONFLICT (account_key, extraction_id) DO NOTHING
     `)
     const weekStart = weekStartMs(now)
@@ -262,11 +278,21 @@ export async function recordHaul(
 
 /** Write-behind for completed rounds. Failed writes stay queued for retry and shutdown drain. */
 export class GameProgressWriter {
-  private readonly pending = new Map<string, { results: RoundResult[]; finishedAt: number }>()
+  private readonly pending = new Map<
+    string,
+    { results: RoundResult[]; finishedAt: number; worldVersion: string | null }
+  >()
   private readonly joined = new Map<string, number>()
   private readonly hauls = new Map<
     string,
-    { key: string; name: string; score: number; extractionId: string; finishedAt: number }
+    {
+      key: string
+      name: string
+      score: number
+      extractionId: string
+      finishedAt: number
+      worldVersion: string | null
+    }
   >()
   /** Achievement unlocks from milestones, one entry per account and achievement. */
   private readonly unlocks = new Map<string, { key: string; achievement: string; at: number }>()
@@ -282,8 +308,12 @@ export class GameProgressWriter {
     this.timer.unref()
   }
 
-  submit(roundId: string, results: RoundResult[]): void {
-    this.pending.set(roundId, { results, finishedAt: Date.now() })
+  /** `worldVersion` is fixed here, when the round ends, so a mod change before the flush cannot move it. */
+  submit(roundId: string, results: RoundResult[], worldVersion: string | null = null): void {
+    // The same round reported again keeps its first entry, as the table keeps its first rows.
+    if (!this.pending.has(roundId)) {
+      this.pending.set(roundId, { results, finishedAt: Date.now(), worldVersion })
+    }
     void this.flush().catch(this.onError)
   }
 
@@ -292,15 +322,20 @@ export class GameProgressWriter {
     void this.flush().catch(this.onError)
   }
 
-  submitHaul(extractionId: string, key: string, name: string, score: number): void {
+  /** `worldVersion` is fixed here, at the extraction, so a mod change before the flush cannot move it. */
+  submitHaul(
+    extractionId: string,
+    key: string,
+    name: string,
+    score: number,
+    worldVersion: string | null = null,
+  ): void {
     if (score <= 0) return
-    this.hauls.set(`${accountKey(key)}\u0000${extractionId}`, {
-      key,
-      name,
-      score,
-      extractionId,
-      finishedAt: Date.now(),
-    })
+    const id = `${accountKey(key)}\u0000${extractionId}`
+    // The same extraction reported again keeps its first entry, as the table keeps its first row.
+    if (!this.hauls.has(id)) {
+      this.hauls.set(id, { key, name, score, extractionId, finishedAt: Date.now(), worldVersion })
+    }
     void this.flush().catch(this.onError)
   }
 
@@ -325,7 +360,14 @@ export class GameProgressWriter {
         this.unlocks.size > 0
       ) {
         for (const [roundId, entry] of this.pending) {
-          await recordRound(this.db, 'salvage-rush', roundId, entry.results, entry.finishedAt)
+          await recordRound(
+            this.db,
+            'salvage-rush',
+            roundId,
+            entry.results,
+            entry.finishedAt,
+            entry.worldVersion,
+          )
           this.pending.delete(roundId)
           for (const result of entry.results) this.afterCommit?.(result.key)
         }
@@ -337,6 +379,7 @@ export class GameProgressWriter {
             haul.name,
             haul.score,
             haul.finishedAt,
+            haul.worldVersion,
           )
           this.hauls.delete(id)
           this.afterCommit?.(haul.key)

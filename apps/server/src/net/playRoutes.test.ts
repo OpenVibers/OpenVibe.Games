@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { SeasonReads } from '../game/season.js'
 import { createPlayProxy } from './playRoutes.js'
 
 /** A stand-in for Play: records every call and answers the public reads the pages use. */
@@ -161,5 +162,95 @@ describe('the Games read bridge to Play', () => {
     expect(r.status).toBe(503)
     expect(await r.json()).toEqual({ error: 'play_unavailable' })
     off.close()
+  })
+
+  it('answers the season and its boards from Games, without Play, and says when it cannot count', async () => {
+    const asked: string[] = []
+    let countsFail = false
+    const reads: SeasonReads = {
+      season: { id: 'winter-2027', first: '2027-01-01', last: '2027-03-31', startMs: 0, endMs: 1 },
+      counts: async (title, board) => {
+        if (countsFail) throw new Error('database down')
+        return title === 'salvage-rush' && board === 'best' ? { in: 3, out: 7 } : null
+      },
+      board: async (title, board, side, page) => {
+        asked.push(`${title}/${board}/${side}/${page}`)
+        if (title !== 'salvage-rush' || board !== 'best') return null
+        return {
+          title,
+          board,
+          kind: 'best',
+          period: 'all',
+          side,
+          page,
+          pages: 1,
+          total: 1,
+          season: { id: 'winter-2027', first: '2027-01-01', last: '2027-03-31' },
+          entries: [{ rank: 1, name: 'Kim', score: 12, signed_in: true }],
+        }
+      },
+    }
+    const serve = (season: SeasonReads | null) =>
+      createServer((req, res) => {
+        if (!createPlayProxy({ url: null, address: () => '127.0.0.1', season })(req, res))
+          res.writeHead(404).end()
+      })
+    const on = serve(reads)
+    const off = serve(null)
+    const onPort = await listen(on)
+    const offPort = await listen(off)
+    const get = async (port: number, path: string) => {
+      const r = await fetch(`http://127.0.0.1:${port}${path}`)
+      return { status: r.status, body: (await r.json()) as Record<string, unknown> }
+    }
+    try {
+      expect(await get(onPort, '/api/v1/play/season?title=salvage-rush&board=best')).toEqual({
+        status: 200,
+        body: {
+          season: { id: 'winter-2027', first: '2027-01-01', last: '2027-03-31' },
+          counts: { in: 3, out: 7 },
+        },
+      })
+      expect(
+        (await get(onPort, '/api/v1/play/season?title=vibe-heroes&board=stage')).body.counts,
+      ).toBeNull()
+      expect((await get(onPort, '/api/v1/play/season?title=..&board=best')).status).toBe(400)
+      const inside = await get(
+        onPort,
+        '/api/v1/play/titles/salvage-rush/boards/best?season=in&page=1',
+      )
+      expect(inside.status).toBe(200)
+      expect(inside.body).toMatchObject({
+        side: 'in',
+        season: { id: 'winter-2027' },
+        entries: [{ name: 'Kim' }],
+      })
+      expect(asked).toEqual(['salvage-rush/best/in/1'])
+      // Not a board the season splits: 404, never the unsplit board under a season label.
+      expect(await get(onPort, '/api/v1/play/titles/vibe-heroes/boards/stage?season=out')).toEqual({
+        status: 404,
+        body: { error: 'no_season_board' },
+      })
+      for (const bad of ['season=all', 'season=in&period=week', 'season=in&page=0'])
+        expect(
+          (await get(onPort, `/api/v1/play/titles/salvage-rush/boards/best?${bad}`)).status,
+        ).toBe(400)
+      // A count that fails is an error, not zero players.
+      countsFail = true
+      expect((await get(onPort, '/api/v1/play/season?title=salvage-rush&board=best')).status).toBe(
+        503,
+      )
+      // GAMES_SEASON unset: no season, and no season board.
+      expect(await get(offPort, '/api/v1/play/season?title=salvage-rush&board=best')).toEqual({
+        status: 200,
+        body: { season: null },
+      })
+      expect(
+        (await get(offPort, '/api/v1/play/titles/salvage-rush/boards/best?season=in')).status,
+      ).toBe(404)
+    } finally {
+      on.close()
+      off.close()
+    }
   })
 })

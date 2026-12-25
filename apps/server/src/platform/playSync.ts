@@ -22,7 +22,7 @@
  *
  * Off unless GAMES_PLAY_URL and the client secret are set (config.platform.playUrl).
  */
-import { sql, type Db } from 'openvibe-sdk/db'
+import { sql, type Db, type Sql } from 'openvibe-sdk/db'
 import { SCRAPLANDIA_PACK } from '@openvibe/content'
 import { SALVAGE_RUSH_PACK } from '@openvibe/content/salvage-rush'
 
@@ -87,6 +87,11 @@ const PLAYER_RE = /^(usr_[0-9A-HJKMNP-TV-Z]{26}|guest:[A-Za-z0-9_-]{8,128})$/
 export function toPlayer(accountKey: string): string | null {
   const key = accountKey.startsWith('gst_') ? `guest:${accountKey}` : accountKey
   return PLAYER_RE.test(key) ? key : null
+}
+
+/** toPlayer's rule as a SQL condition on an account-key column: the rows Play's public boards would take. */
+export function playEligible(column: Sql): Sql {
+  return sql`(CASE WHEN left(${column}, 4) = 'gst_' THEN 'guest:' || ${column} ELSE ${column} END) ~ ${PLAYER_RE.source}`
 }
 
 const KNOWN: Record<string, Set<string>> = Object.fromEntries(

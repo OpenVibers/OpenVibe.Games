@@ -186,6 +186,7 @@ type Probe = {
   transformOf: (id: string) => { position: number[]; rotation: number[] | null } | null
   worldToScreen: (p: number[]) => [number, number]
   setToolByName: (t: string) => void
+  drawingSize: () => { render: number[]; canvas: number[] }
   selectByIds: (ids: string[]) => void
   /** Collaboration state; `owns` is the selected ids whose edit lock this editor holds. */
   collab: () => { connected: boolean; owns: string[] }
@@ -830,6 +831,59 @@ const probeArgs = <T>(
   ...args: unknown[]
 ): Promise<T> => pg.evaluate(fn as never, [handles.get(pg), ...args] as never) as Promise<T>
 
+/**
+ * Hold the objects' edit locks before changing them. An editor with the
+ * collaboration socket open changes nothing on an object whose lock it does
+ * not hold yet: the edit only asks the server for the lock and is dropped
+ * (editorApp's withLock), so a stroke or a probe move made before the grant
+ * comes back records nothing at all, and on a busy CI runner that round trip
+ * outlasts it. Selecting asks for the locks, as a user's click does; this
+ * returns once they are held. Selection changes nothing on the objects, and the
+ * gizmo stays away while the paint tool is active.
+ */
+const holdLock = async (
+  pg: Page,
+  ids: string[],
+): Promise<{ connected: boolean; owns: string[] }> => {
+  await probeArgs(pg, ([p, i]) => p.selectByIds(i as unknown as string[]), ids)
+  await pg
+    .waitForFunction(
+      (wanted) => {
+        const c = (window as never as { __editor: Probe }).__editor.collab()
+        return !c.connected || wanted.every((i) => c.owns.includes(i))
+      },
+      ids,
+      { timeout: 10_000 },
+    )
+    .catch(() => undefined)
+  return probeOf(pg, (p) => p.collab())
+}
+
+/**
+ * Wait until Babylon's drawing buffer follows the canvas's CSS box. Switching
+ * tools shows or hides the brush row, which resizes the canvas; the engine
+ * only resizes its buffer when the ResizeObserver fires, a frame or more later
+ * on a busy software-GL runner. Until then every projection and pick answers
+ * for the OLD buffer: a pixel found on a model is a pixel on the floor once the
+ * buffer catches up (the model moved 45px on screen when the 56px brush row
+ * appeared). Aim only after this.
+ */
+const canvasInSync = (pg: Page): Promise<unknown> =>
+  pg
+    .waitForFunction(
+      () => {
+        const c = document.getElementById('game') as HTMLCanvasElement | null
+        if (!c || c.clientWidth === 0 || c.clientHeight === 0) return false
+        // The buffer is the CSS box over the hardware scaling level; the
+        // width gives that level, the height must agree with it.
+        const scale = c.width / c.clientWidth
+        return Math.abs(c.height - c.clientHeight * scale) <= 1
+      },
+      undefined,
+      { timeout: 10_000 },
+    )
+    .catch(() => undefined)
+
 // ════════════════════════════════════════════════════════════════════════
 section('O. Live static reconciliation reaches the running server')
 {
@@ -869,7 +923,8 @@ section('O. Live static reconciliation reaches the running server')
     const counts = async (): Promise<Record<string, number>> => {
       for (let i = 0; i < 40; i++) {
         const m = (await (await fetch(`${root}/metrics?place=scraplandia`)).json()) as Record<string, number>
-        if (m['tick']! > 0) return m
+        // tick is process-wide; rooms counts this place's rooms, whose gauges are 0 until one reports.
+        if (m['tick']! > 0 && m['rooms']! > 0) return m
         await new Promise((r) => setTimeout(r, 100))
       }
       throw new Error('server never ticked')
@@ -1128,7 +1183,8 @@ section('U. Live reconciliation touches only what changed')
     const metrics = async (): Promise<Record<string, number>> => {
       for (let i = 0; i < 40; i++) {
         const m = (await (await fetch(`${root}/metrics?place=scraplandia`)).json()) as Record<string, number>
-        if (m['tick']! > 0) return m
+        // tick is process-wide; rooms counts this place's rooms, whose gauges are 0 until one reports.
+        if (m['tick']! > 0 && m['rooms']! > 0) return m
         await new Promise((r) => setTimeout(r, 100))
       }
       throw new Error('server never ticked')
@@ -1690,6 +1746,7 @@ section('W. Painting imported models')
       /** Arm a model and click visible terrain, clear of the placement strip. */
       const place = async (modelId: string, x: number, y: number): Promise<string | null> => {
         await probeArgs(pg, ([p, id]) => p.armModel(id as unknown as string), modelId)
+        await canvasInSync(pg)
         const target = (await probeArgs(
           pg,
           ([p, px, py]) => {
@@ -1722,32 +1779,6 @@ section('W. Painting imported models')
         if (after !== before + 1)
           throw new Error(`model placement created ${after - before} objects`)
         return probeOf(pg, (p) => p.primaryId())
-      }
-
-      /**
-       * Hold the object's edit lock before a stroke on it. This editor has the
-       * collaboration socket open, and a dab on an object whose lock it does not
-       * hold yet only asks the server for the lock: the dab itself is dropped
-       * (editorApp's paintAt: nothing changes before the lock is ours). A short
-       * stroke that ends before the grant comes back therefore records nothing
-       * at all, and on a busy CI runner that round trip outlasted the whole
-       * stroke. Selecting the object asks for its lock, as a user's click does;
-       * the stroke starts once the lock is held. Selection changes nothing on
-       * the surface, and the gizmo stays away while the paint tool is active.
-       */
-      const holdLock = async (id: string): Promise<{ connected: boolean; owns: string[] }> => {
-        await probeArgs(pg, ([p, i]) => p.selectByIds([i as unknown as string]), id)
-        await pg
-          .waitForFunction(
-            (i) => {
-              const c = (window as never as { __editor: Probe }).__editor.collab()
-              return !c.connected || c.owns.includes(i)
-            },
-            id,
-            { timeout: 10_000 },
-          )
-          .catch(() => undefined)
-        return probeOf(pg, (p) => p.collab())
       }
 
       /**
@@ -1787,24 +1818,24 @@ section('W. Painting imported models')
         second,
       })
 
-      // Paint the FIRST instance only. Arming the brush shows its row beside
-      // the canvas, so the canvas gets shorter; the drawing buffer has to
-      // follow in the same task. Left to the ResizeObserver it caught up a
-      // frame later, more than a second under software GL, and every screen
-      // point measured before that (the pointer below) then hit the floor.
-      const armed = await probeOf(pg, (p) => {
+      // Paint the FIRST instance only. Picking the brush brings up its row,
+      // which shrinks the canvas; in the same task, before any frame or
+      // resize callback could run, the render buffer must already follow it,
+      // or the stroke lands beside where the model was projected.
+      const sized = await probeOf(pg, (p) => {
         p.setToolByName('paint')
-        const c = document.getElementById('game') as HTMLCanvasElement
-        return { buffer: [c.width, c.height], canvas: [c.clientWidth, c.clientHeight] }
+        return p.drawingSize()
       })
       ok(
-        'arming the brush resizes the drawing buffer with the canvas at once',
-        armed.buffer[0] === armed.canvas[0] && armed.buffer[1] === armed.canvas[1],
-        armed,
+        'the drawing surface follows the canvas the moment the brush row appears',
+        Math.abs(sized.render[0]! - sized.canvas[0]!) <= 1 &&
+          Math.abs(sized.render[1]! - sized.canvas[1]!) <= 1,
+        sized,
       )
       await probeOf(pg, (p) => p.setPaintTexture('wood_planks'))
       await pg.waitForTimeout(200)
       await viewportLaidOut()
+      await canvasInSync(pg)
       const at = (await probeArgs(
         pg,
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
@@ -1826,7 +1857,7 @@ section('W. Painting imported models')
         brushLayout.onCanvas && brushLayout.besideCanvas && brushLayout.withinWidth && hit === first,
         { ...brushLayout, hit, expected: first },
       )
-      const firstLock = await holdLock(first!)
+      const firstLock = await holdLock(pg, [first!])
       ok(
         "the editor holds the model's edit lock before painting it",
         !firstLock.connected || firstLock.owns.includes(first!),
@@ -1880,6 +1911,7 @@ section('W. Painting imported models')
       await probeOf(pg, (p) => p.setToolByName('paint'))
       await pg.waitForTimeout(150)
       await viewportLaidOut()
+      await canvasInSync(pg)
       const bareAt = (await probeArgs(
         pg,
         ([p, id]) => p.worldToScreen(p.transformOf(id as unknown as string)!.position),
@@ -1926,7 +1958,7 @@ section('W. Painting imported models')
         bareHit,
         expected: bare,
       })
-      const bareLock = await holdLock(bare!)
+      const bareLock = await holdLock(pg, [bare!])
       ok(
         "the editor holds the UV-less model's edit lock before painting it",
         !bareLock.connected || bareLock.owns.includes(bare!),
@@ -2050,14 +2082,16 @@ section('V. Performance profile on a large map')
 
       // ── Moving one object is likewise O(1) in the map size. ───────────
       await probeOf(pg, (p) => p.perf.start())
-      await probeOf(pg, (p) => p.selectByIds(['perf-11']))
+      // The move is gated on the lock the selection asks for, like the paint
+      // strokes above: move only once it is held, or the probe move is dropped.
+      const moveLock = await holdLock(pg, ['perf-11'])
       await probeArgs(pg, ([p]: [Probe]) => p.groupMove(0, 0, 2))
       await pg.waitForTimeout(200)
       snap = await probeOf(pg, (p) => p.perf.snapshot())
       ok(
         'a move updates one view and rebuilds none',
         snap['views.update']?.count === 1 && !snap['views.rebuildAll'] && !snap['views.create'],
-        snap,
+        { snap, lock: moveLock },
       )
 
       // ── Deleting many objects disposes exactly those, and undo brings
