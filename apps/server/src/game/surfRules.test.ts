@@ -8,6 +8,7 @@ import { setMapOverride } from '@openvibe/content'
 import { EnvironmentSystem } from './systems/environment.js'
 import { MovementSystem } from './systems/movement.js'
 import { SurfSystem } from './systems/surf.js'
+import { SURF_BROWSER_RUNTIME, surfMapDigest } from './surfReceipt.js'
 
 /**
  * Place-rule proof: in a surf place there is no fall damage, no void rescue,
@@ -52,6 +53,7 @@ function sessionFor(override: ReturnType<typeof loadSurfOverride>) {
     surfPb: null as number | null,
     surfWr: null as number | null,
     surfPbSplits: [] as number[],
+    surfMapJoined: null as object | null,
     fallVy: 0,
     stats: normalizeStats(undefined),
     statsDirty: false,
@@ -196,5 +198,70 @@ describe('surf room timing', () => {
       surf.tick(ctx, 1 / SURF_ROOM_TIMING.tickRate)
     }
     expect(sent.filter((m) => m.t === 'surf_state')).toHaveLength(2)
+  })
+})
+
+describe('surf run receipt fields', () => {
+  const result = {
+    mapId: 'surf_lagoon',
+    timeMs: 12_340,
+    splits: [5_000, 12_340],
+    track: [{ tick: 1, x: 0, y: 0, z: 0, yaw: 0 }],
+    startedTick: 1,
+    finishedTick: 1_235,
+    startFrac: 0,
+    finishFrac: 0.5,
+    fails: 0,
+  }
+
+  function finishOn(replaceMapMidRun: boolean | 'and back') {
+    const { override, world } = surfWorld()
+    const session = sessionFor(override)
+    const ctx = ctxFor(session, [], []) as any
+    const recorded: any[] = []
+    ctx.integrations.surf.record = async (run: unknown) => {
+      recorded.push(run)
+      return { pb: true, wr: true, rank: null, pbMs: 12_340, wrMs: 12_340 }
+    }
+    const surf = new SurfSystem(ctx)
+    surf.onJoin(session as any)
+    // An editor save replaces the compiled map object while the run is under way.
+    if (replaceMapMidRun) setMapOverride({ ...override, spawnYaw: 1 }, world.id)
+    // ...and a second save (an undo) puts back a map identical to the one joined on.
+    if (replaceMapMidRun === 'and back') setMapOverride(structuredClone(override), world.id)
+    return { surf, session, recorded, override }
+  }
+
+  it('names the browser runtime and the compiled map the run was simulated on', async () => {
+    const { surf, session, recorded, override } = finishOn(false)
+    await (surf as any).finish(session, result)
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0].runtime).toBe(SURF_BROWSER_RUNTIME)
+    expect(recorded[0].mapDigest).toBe(surfMapDigest(override))
+    expect(recorded[0].mapDigest).toMatch(/^sha256:[0-9a-f]{64}$/)
+  })
+
+  it('names no map when the map was replaced after the player joined', async () => {
+    const { surf, session, recorded } = finishOn(true)
+    await (surf as any).finish(session, result)
+    expect(recorded[0].runtime).toBe(SURF_BROWSER_RUNTIME)
+    expect(recorded[0].mapDigest).toBeNull()
+  })
+
+  it('names no map when the map was replaced and then saved back to the same layout mid-run', async () => {
+    // Part of this run was simulated on the other layout: it must not get the
+    // joined map's digest (and so a comparable key) just because the last save
+    // restored identical content.
+    const { surf, session, recorded, override } = finishOn('and back')
+    expect(surfMapDigest(structuredClone(override))).toBe(surfMapDigest(override))
+    await (surf as any).finish(session, result)
+    expect(recorded[0].mapDigest).toBeNull()
+  })
+
+  it('gives each surf map its own digest, independent of key order', () => {
+    const lagoon = loadSurfOverride('surf_lagoon')
+    const reordered = Object.fromEntries(Object.entries(lagoon).reverse()) as typeof lagoon
+    expect(surfMapDigest(reordered)).toBe(surfMapDigest(lagoon))
+    expect(surfMapDigest(loadSurfOverride('surf_canyon'))).not.toBe(surfMapDigest(lagoon))
   })
 })
