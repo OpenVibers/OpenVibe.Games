@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { openTestDb } from '@openvibe/persistence/testing'
+import { MIGRATIONS_DIR, openTestDb } from '@openvibe/persistence/testing'
 import { decodeSurfTrack, type SurfTrackSample } from '@openvibe/gameplay'
 import { PgSurfRecords, createSurfPlay, surfBoardId, surfPlayKey } from './surfRuns.js'
 import type { SurfRunRecord } from '../game/surfRecords.js'
@@ -37,6 +37,8 @@ function run(partial: Partial<SurfRunRecord> = {}): SurfRunRecord {
     finishFrac: 0.75,
     fails: 0,
     createdAt: Date.now(),
+    runtime: 'openvibe-browser',
+    mapDigest: null,
     ...partial,
   }
 }
@@ -58,6 +60,30 @@ function fakePlay() {
     },
   }
 }
+
+describe('surf run receipt migration', () => {
+  // The migration runner refuses a migration numbered below one a database already applied. Production has run
+  // every migration on main (0028 included), so the receipt columns must come after the newest of them, or the next
+  // boot stops at "older than applied migration".
+  it('is still pending on a database that has applied every other migration', async () => {
+    const db = await openTestDb()
+    const rows = await db.many<{ id: string; name: string; phase: string; checksum: string }>(
+      `SELECT id, name, phase, checksum FROM ov_migrations WHERE name = 'surf_run_receipts'`,
+    )
+    expect(rows).toHaveLength(1)
+    const row = rows[0]!
+    await db.query('DELETE FROM ov_migrations WHERE id = $1', [row.id])
+    try {
+      const out = await db.migrate({ dir: MIGRATIONS_DIR, dryRun: true, log: { log() {} } })
+      expect(out.pending.map((m) => m.name)).toEqual(['surf_run_receipts'])
+    } finally {
+      await db.query(
+        'INSERT INTO ov_migrations (id, name, phase, checksum) VALUES ($1, $2, $3, $4)',
+        [row.id, row.name, row.phase, row.checksum],
+      )
+    }
+  })
+})
 
 describe('surf runs persistence', () => {
   it('keeps the PB and the last five runs, derives the WR, and round-trips the ghost', async () => {

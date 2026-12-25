@@ -18,6 +18,10 @@ export interface SurfRunRecord {
   finishFrac: number
   fails: number
   createdAt: number
+  /** The runtime that timed the run (`openvibe-browser` here); runs of different runtimes never compare. */
+  runtime: string
+  /** The digest of the compiled map the run was simulated on (surfReceipt.ts), null if unknown. */
+  mapDigest: string | null
 }
 
 export interface SurfRecordOutcome {

@@ -105,6 +105,12 @@ export interface PlayerSession {
   surfWr: number | null
   /** The PB's split times (HUD deltas). */
   surfPbSplits: number[]
+  /**
+   * The compiled surf map object this player joined on. Every save replaces the
+   * object, so a run names the map only while this is still the live one; a
+   * save and a save back to identical content still name none.
+   */
+  surfMapJoined: object | null
   /** This tick's authoritative movement segments (cleared by MovementSystem). */
   moveSegments: { from: Vec3; to: Vec3; yaw: number }[]
   /** Per-trigger inside state, so OnStartTouch/OnEndTouch fire once per crossing. */
@@ -199,6 +205,7 @@ export function createSession(init: SessionInit): PlayerSession {
     surfPb: null,
     surfWr: null,
     surfPbSplits: [],
+    surfMapJoined: null,
     moveSegments: [],
     triggerTouches: new Map(),
     triggerStartTicks: new Map(),
