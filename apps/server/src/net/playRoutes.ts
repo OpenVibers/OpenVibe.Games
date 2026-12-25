@@ -8,12 +8,15 @@
  *   GET /api/v1/play/titles                                     every game, its achievements and boards
  *   GET /api/v1/play/titles/:title/boards/:board?period=&page=  one board, this week or all time
  *   GET /api/v1/play/achievements                               the signed-in person's unlocks
+ *   GET /api/v1/play/season?title=&board=                       the season (GAMES_SEASON) and its player counts
+ *   GET /api/v1/play/titles/:title/boards/:board?season=in|out  one board inside or outside the season
  *
  * Titles and boards are public and cached briefly. The person's unlocks forward the ovg_sso
  * session (or a bearer token) to Play's /api/v1/me/achievements; no player id is ever put in a
  * page URL, and the token is never logged.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { SeasonReads } from '../game/season.js'
 import type { GamesActorLimits } from './actorLimits.js'
 import { SESSION_COOKIE, parseCookies } from './sso.js'
 
@@ -23,6 +26,7 @@ const TIMEOUT_MS = 5_000
 const TITLES_CACHE_MS = 20_000
 const BOARD_CACHE_MS = 15_000
 const CACHE_MAX = 200
+const SEASON_CACHE = 'public, max-age=15'
 
 export interface PlayProxyOptions {
   /** Play's base URL (GAMES_PLAY_URL, host-internal in production); null = the pages show no data. */
@@ -32,6 +36,8 @@ export interface PlayProxyOptions {
   /** The viewer's address, forwarded so Play's own per-address limits count the viewer. */
   address: (req: IncomingMessage) => string
   fetchImpl?: typeof fetch
+  /** The season's boards, read from Games' own rows; absent or null = no season (GAMES_SEASON unset). */
+  season?: SeasonReads | null
   now?: () => number
   log?: { warn(message: string, meta?: Record<string, unknown>): void }
 }
@@ -96,8 +102,9 @@ export function createPlayProxy(
     const url = new URL(req.url ?? '/', 'http://games.local')
     const titles = url.pathname === '/api/v1/play/titles'
     const achievements = url.pathname === '/api/v1/play/achievements'
+    const seasonInfo = url.pathname === '/api/v1/play/season'
     const board = /^\/api\/v1\/play\/titles\/([^/]+)\/boards\/([^/]+)$/.exec(url.pathname)
-    if (!titles && !achievements && !board) return false
+    if (!titles && !achievements && !seasonInfo && !board) return false
 
     const fail = (status: number, error: string, detail?: string): void => {
       sendJson(
@@ -149,10 +156,43 @@ export function createPlayProxy(
           if (!r.ok) return fail(503, 'play_unavailable')
           return sendJson(res, 200, body, 'private, no-store', req)
         }
+        const season = opts.season ?? null
+        if (seasonInfo) {
+          if (!season) return sendJson(res, 200, '{"season":null}', SEASON_CACHE, req)
+          const title = url.searchParams.get('title') ?? ''
+          const boardId = url.searchParams.get('board') ?? ''
+          if (!TITLE_RE.test(title) || !BOARD_RE.test(boardId)) return fail(400, 'invalid_query')
+          const { id, first, last } = season.season
+          // A count that can't be read is a 503, never a zero.
+          const counts = await season.counts(title, boardId)
+          return sendJson(
+            res,
+            200,
+            JSON.stringify({ season: { id, first, last }, counts }),
+            SEASON_CACHE,
+            req,
+          )
+        }
         if (board) {
           const title = decodeURIComponent(board[1] ?? '')
           const boardId = decodeURIComponent(board[2] ?? '')
           if (!TITLE_RE.test(title) || !BOARD_RE.test(boardId)) return fail(404, 'unknown_board')
+          const side = url.searchParams.get('season')
+          if (side !== null) {
+            const page = Number(url.searchParams.get('page') ?? '1')
+            const period = url.searchParams.get('period') ?? 'all'
+            if (
+              (side !== 'in' && side !== 'out') ||
+              period !== 'all' ||
+              !Number.isSafeInteger(page) ||
+              page < 1 ||
+              page > 10_000
+            )
+              return fail(400, 'invalid_query')
+            const body = season ? await season.board(title, boardId, side, page) : null
+            if (!body) return fail(404, 'no_season_board')
+            return sendJson(res, 200, JSON.stringify(body), SEASON_CACHE, req)
+          }
           const period = url.searchParams.get('period') ?? 'all'
           const page = Number(url.searchParams.get('page') ?? '1')
           if (
