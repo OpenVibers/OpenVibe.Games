@@ -70,6 +70,15 @@ function shareText(input: ResultPageInput, mine: RoundRow | null): string {
     .join(' ')
 }
 
+/**
+ * A board row's second line: the rank, and the world version the score was played on when it was recorded. A row
+ * from before versions were kept names none rather than a guess.
+ */
+function rowSub(row: RoundRow, players: number): string {
+  const rank = `Rank ${n(row.rank)} of ${n(players)}`
+  return row.worldVersion ? `${rank} · version ${row.worldVersion}` : rank
+}
+
 /** The page itself, built from the rows of one round. */
 export function resultPageHtml(input: ResultPageInput): string {
   const mine = input.viewerKey ? (input.rows.find((r) => r.accountKey === input.viewerKey) ?? null) : null
@@ -80,7 +89,7 @@ export function resultPageHtml(input: ResultPageInput): string {
       title: row.playerName,
       meta: `${n(row.score)} scrap`,
       badge: mine && row.accountKey === mine.accountKey ? kit.badge('You', 'accent') : '',
-      sub: `Rank ${n(row.rank)} of ${n(players)}`,
+      sub: rowSub(row, players),
     }),
   )
   const best = input.viewerBest === null ? null : Math.max(input.viewerBest, mine?.score ?? 0)

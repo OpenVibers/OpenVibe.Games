@@ -44,7 +44,7 @@ export interface CreatorWorldVersion {
   title: string
   publishedAt: number
   /**
-   * The scripts players ran with this version (each one's id and version; migration 0030), or null for a version kept
+   * The scripts players ran with this version (each one's id and version; migration 0031), or null for a version kept
    * before scripts were recorded.
    */
   scripts: { id: string; version: string }[] | null
@@ -110,7 +110,7 @@ function fromRow(row: Row): CreatorWorld {
 }
 
 /**
- * A newest version kept before scripts were recorded (migration 0030) gets the world's scripts as they are now: they
+ * A newest version kept before scripts were recorded (migration 0031) gets the world's scripts as they are now: they
  * are the ones players run with it. Call inside a transaction before the world's scripts change, so a later put back
  * of that version brings them back instead of leaving the new ones in place.
  */

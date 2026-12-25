@@ -1,9 +1,10 @@
-import { gzipSync } from 'node:zlib'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { sql, type Db } from 'openvibe-sdk/db'
 import { SURF_MAPS, type SurfMapInfo } from '@openvibe/content'
 import { decodeSurfTrack, encodeSurfTrack, type DecodedGhost } from '@openvibe/gameplay'
 import { accountKey } from '@openvibe/persistence'
 import type { SurfRecordOutcome, SurfRecords, SurfRunRecord } from '../game/surfRecords.js'
+import type { SurfReceiptRow } from '../game/surfReceipt.js'
 import { toPlayer } from './playSync.js'
 
 /**
@@ -154,10 +155,12 @@ export class PgSurfRecords implements SurfRecords {
       }
       await this.db.exec(sql`
         INSERT INTO surf_runs
-          (id, map_id, account_key, player_name, time_ms, splits, track, is_pb, created_at)
+          (id, map_id, account_key, player_name, time_ms, splits, track, is_pb, created_at,
+           runtime, map_digest)
         VALUES
           (${run.id}, ${run.mapId}, ${key}, ${run.playerName}, ${run.timeMs},
-           ${JSON.stringify(run.splits)}::jsonb, ${bytes}, ${pb}, ${run.createdAt})
+           ${JSON.stringify(run.splits)}::jsonb, ${bytes}, ${pb}, ${run.createdAt},
+           ${run.runtime}, ${run.mapDigest})
         ON CONFLICT (id) DO NOTHING
       `)
       // One PB plus the last five non-PB runs. "At most" is enforced here,
@@ -306,6 +309,43 @@ export class PgSurfRecords implements SurfRecords {
       createdAt: Number(r.created_at),
       isPb: r.is_pb,
     }))
+  }
+
+  /**
+   * One stored run for its receipt, or null when there is no such run. A
+   * database error or a track that does not decode throws: neither is "no run".
+   */
+  async receiptRow(id: string): Promise<SurfReceiptRow | null> {
+    const row = await this.db.maybe<{
+      id: string
+      map_id: string
+      time_ms: number | string
+      splits: unknown
+      track: unknown
+      is_pb: boolean
+      created_at: number | string
+      runtime: string
+      map_digest: string | null
+    }>(sql`
+      SELECT id, map_id, time_ms, splits, track, is_pb, created_at, runtime, map_digest
+      FROM surf_runs WHERE id = ${id}
+    `)
+    if (!row) return null
+    const track = toBuffer(row.track)
+    const ghost = decodeSurfTrack(new Uint8Array(gunzipSync(track)))
+    return {
+      id: row.id,
+      mapId: row.map_id,
+      timeMs: Number(row.time_ms),
+      splits: splitArray(row.splits),
+      createdAt: Number(row.created_at),
+      isPb: row.is_pb,
+      runtime: row.runtime,
+      mapDigest: row.map_digest,
+      tickRate: ghost.tickRate,
+      samples: ghost.samples.length,
+      track: new Uint8Array(track),
+    }
   }
 
   async ghost(mapId: string, of: 'wr' | 'pb', key?: string): Promise<DecodedGhost | null> {

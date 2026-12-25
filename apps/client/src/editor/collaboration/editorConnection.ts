@@ -37,6 +37,11 @@ export interface EditorConnectionOptions {
   onChange: () => void
   onLockLost: () => void
   onLockDenied: (owner: string) => void
+  /**
+   * The server has welcomed this socket: a new session that holds no locks.
+   * Whatever was asked for before (or while reconnecting) never reached it.
+   */
+  onReady?: () => void
 }
 
 export interface RemotePeer {
@@ -84,7 +89,12 @@ export function createEditorConnection(opts: EditorConnectionOptions): EditorCon
   let socket: WebSocket | null = null
   let peerId = -1
   let credential = ''
-  let open = false
+  /**
+   * The server has authorized this socket (its `welcome` arrived). An open
+   * socket is not enough: the server closes one that sends anything but
+   * `hello` before then, and the editor reconnects only four seconds later.
+   */
+  let ready = false
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let heartbeat: ReturnType<typeof setInterval> | null = null
   let cameraTimer: ReturnType<typeof setInterval> | null = null
@@ -92,7 +102,7 @@ export function createEditorConnection(opts: EditorConnectionOptions): EditorCon
   const remote = new Map<number, RemotePeer>()
 
   const send = (msg: EditorClientMessage): void => {
-    if (socket?.readyState === WebSocket.OPEN) socket.send(encodeEditorMessage(msg))
+    if (ready && socket?.readyState === WebSocket.OPEN) socket.send(encodeEditorMessage(msg))
   }
 
   const locks = new LockController(
@@ -155,14 +165,14 @@ export function createEditorConnection(opts: EditorConnectionOptions): EditorCon
     const ws = new WebSocket(`${proto}://${location.host}/editor-ws`)
     socket = ws
     ws.addEventListener('open', () => {
-      open = true
-      send({ t: 'hello', auth: key, name: opts.nameOf() })
-      startTimers()
+      // Only `hello` until the welcome: no camera, heartbeat, selection or
+      // lock request may overtake the server's authorization of it.
+      ws.send(encodeEditorMessage({ t: 'hello', auth: key, name: opts.nameOf() }))
     })
     ws.addEventListener('message', (e) => onMessage(String(e.data)))
     ws.addEventListener('close', () => {
       if (socket !== ws) return
-      open = false
+      ready = false
       socket = null
       stopTimers()
       locks.disconnected()
@@ -194,6 +204,9 @@ export function createEditorConnection(opts: EditorConnectionOptions): EditorCon
       case 'welcome':
         peerId = msg.peerId
         locks.setPeerId(msg.peerId)
+        ready = true
+        startTimers()
+        opts.onReady?.()
         opts.onChange()
         return
       case 'presence': {
@@ -238,7 +251,7 @@ export function createEditorConnection(opts: EditorConnectionOptions): EditorCon
       stopTimers()
       socket?.close(1000, 'closing')
       socket = null
-      open = false
+      ready = false
     },
     sendSelection: (ids) => send({ t: 'selection', ids: [...ids] }),
 
@@ -262,7 +275,7 @@ export function createEditorConnection(opts: EditorConnectionOptions): EditorCon
     // Real peers, not "how many happen to have a non-empty selection".
     peerCount: () => remote.size,
     myPeerId: () => peerId,
-    connected: () => open,
+    connected: () => ready,
   }
 }
 

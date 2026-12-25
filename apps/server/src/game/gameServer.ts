@@ -363,7 +363,7 @@ export class GameServer {
       )
       if (results) {
         const roundId = this.rush.view().roundId
-        this.roundFinished?.(roundId, results)
+        this.roundFinished?.(roundId, results, this.contentDigest)
         void this.sendRoundResults(ctx, roundId, results)
       }
       if (results || now - this.lastRushBroadcast >= 1000) {

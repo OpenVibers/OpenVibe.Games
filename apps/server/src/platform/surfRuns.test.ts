@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { openTestDb } from '@openvibe/persistence/testing'
+import { MIGRATIONS_DIR, openTestDb } from '@openvibe/persistence/testing'
 import { decodeSurfTrack, type SurfTrackSample } from '@openvibe/gameplay'
 import { PgSurfRecords, createSurfPlay, surfBoardId, surfPlayKey } from './surfRuns.js'
 import type { SurfRunRecord } from '../game/surfRecords.js'
@@ -37,6 +37,8 @@ function run(partial: Partial<SurfRunRecord> = {}): SurfRunRecord {
     finishFrac: 0.75,
     fails: 0,
     createdAt: Date.now(),
+    runtime: 'openvibe-browser',
+    mapDigest: null,
     ...partial,
   }
 }
@@ -58,6 +60,34 @@ function fakePlay() {
     },
   }
 }
+
+describe('surf run receipt migration', () => {
+  // The migration runner refuses a migration numbered below one a database already applied. Production has applied
+  // every migration on main except NOT_IN_PRODUCTION (0028 is its newest), so each of these must be numbered after
+  // every one it has applied, or the next boot stops at "older than applied migration". The round world version was
+  // first numbered 0026, below 0028, and production's boot stopped there; it is now 0030.
+  const NOT_IN_PRODUCTION = ['surf_run_receipts', 'round_world_version']
+
+  it("is still pending, with the others production has not run, on a database at production's migrations", async () => {
+    const db = await openTestDb()
+    const rows = await db.many<{ id: string; name: string; phase: string; checksum: string }>(
+      'SELECT id, name, phase, checksum FROM ov_migrations WHERE name = ANY($1) ORDER BY id',
+      [NOT_IN_PRODUCTION],
+    )
+    expect(rows.map((r) => r.name).sort()).toEqual([...NOT_IN_PRODUCTION].sort())
+    await db.query('DELETE FROM ov_migrations WHERE name = ANY($1)', [NOT_IN_PRODUCTION])
+    try {
+      const out = await db.migrate({ dir: MIGRATIONS_DIR, dryRun: true, log: { log() {} } })
+      expect(out.pending.map((m) => m.name)).toEqual(NOT_IN_PRODUCTION)
+    } finally {
+      for (const row of rows)
+        await db.query(
+          'INSERT INTO ov_migrations (id, name, phase, checksum) VALUES ($1, $2, $3, $4)',
+          [row.id, row.name, row.phase, row.checksum],
+        )
+    }
+  })
+})
 
 describe('surf runs persistence', () => {
   it('keeps the PB and the last five runs, derives the WR, and round-trips the ghost', async () => {
@@ -94,7 +124,7 @@ describe('surf runs persistence', () => {
     const decoded = decodeSurfTrack(new Uint8Array(gunzipSync(ghost!)))
     expect(decoded.samples[0]!.x).toBeCloseTo(0)
     expect(decoded.samples[7]!.z).toBeCloseTo(-1.75)
-    expect((await records.ghostBytes(MAP, 'pb', key))).not.toBeNull()
+    expect(await records.ghostBytes(MAP, 'pb', key)).not.toBeNull()
     expect(await records.ghostBytes(MAP, 'pb', 'guest:unknown')).toBeNull()
   })
 
@@ -155,7 +185,9 @@ describe('surf runs persistence', () => {
       {
         async define() {},
         async post() {
-          throw new Error('Play POST /titles/surf/scores answered 400: {"code":"play.bad_definitions","message":"boards[0].kind is best or sum"}')
+          throw new Error(
+            'Play POST /titles/surf/scores answered 400: {"code":"play.bad_definitions","message":"boards[0].kind is best or sum"}',
+          )
         },
       },
       (m) => warnings.push(m),

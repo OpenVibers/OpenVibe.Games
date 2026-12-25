@@ -8,9 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **A creator world's scripts belong to its versions** (plan card 85, GAMES-02): saving a published world's scripts is its next version, each version keeps the scripts that ran with it (migration 0030), `GET /api/worlds/:id/versions` and the editor's Versions tab name them, and putting a version back puts its scripts back and restarts a running world, so an owner can undo a script that went over its tick budget. Versions kept before this have `scripts: null` and leave the scripts alone. The account export carries them. `creatorWorlds.test.ts`, `worldRoutes.test.ts`, `versionsPanel.test.ts`.
+- **A creator world's scripts belong to its versions** (plan card 85, GAMES-02): saving a published world's scripts is its next version, each version keeps the scripts that ran with it (migration 0031), `GET /api/worlds/:id/versions` and the editor's Versions tab name them, and putting a version back puts its scripts back and restarts a running world, so an owner can undo a script that went over its tick budget. Versions kept before this have `scripts: null` and leave the scripts alone. The account export carries them. `creatorWorlds.test.ts`, `worldRoutes.test.ts`, `versionsPanel.test.ts`.
 
 - **Each Scraplandia haul records its world version** (plan card 85, GAMES-02): an extraction stores the content digest the room ran at that moment (migration 0028, `game_hauls.world_version`), fixed at the extraction so a mod change before the write cannot move it. The extraction message names it ("World version v2-…"), a guest's hauls keep it when they sign in, and the account export's `game-hauls.json` carries it. Older hauls have none. `progression.test.ts`, `worldEvents.test.ts`.
+- **Surf run receipts** (plan card 163): `GET /api/surf/runs/:id` answers an inspectable receipt for a stored run: its server-timed time and splits, the runtime that timed it (`openvibe-browser`), the tick rate, the digest of the compiled map it was simulated on, the sha256 of its stored ghost track, a `comparable` key (`runtime/map@digest/tickRate`) and a sha256 of the whole receipt that anyone can recompute. Runs now store their runtime and map digest (migration 0029); a run stored before has an unknown map and compares with nothing, and a run whose map was replaced by an editor save after the player joined names no map. The receipt holds no name and no account. `surfRoutes.test.ts`, `surfRules.test.ts`.
+
+- **Each round names the world version it was played on** (plan card 85, GAMES-02): a finished Salvage Rush round records, with every score, the content digest its room ran (migration 0030 adds `game_round_results.world_version`), and the round's result page shows it on each board row ("Rank 1 of 4 · version v2-…"). The version is fixed when the score is recorded; a row from before has none and the page names none rather than guessing. Signing in keeps it on a guest's moved rounds, and the account export includes it. Nothing new to switch on. `progression.test.ts`, `resultPage.test.ts`.
 
 - **A remix names the version it copied** (plan card 85, GAMES-02): remixing a published world records its published version number in the credit (migration 0025, `remixed_from.version` in the API), so the world page and `/worlds` say "Remix of X (version N) by Y" and later changes to X do not blur which map the remix started from. Older remixes, and an owner's copy of a map that was never published, show no number. `worldRoutes.test.ts`, `creatorWorlds.test.ts`, `searchIndex.test.ts`.
 
@@ -30,6 +33,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The map editor lost its collaboration session right after joining.** It sent its camera, selection and
+  lock requests as soon as the socket opened, before the server had authorized its `hello`; the server closes
+  such a socket, so whenever authorization took longer than the first camera tick the editor sat disconnected
+  for four seconds, edited without locks meanwhile, and the lock it had asked for never arrived. It now sends
+  only `hello` until the server's `welcome`, counts as connected from then on, and asks again for its
+  selection's locks (`apps/client/src/editor/collaboration/editorConnection.test.ts`). This was the intermittent
+  red in the editor e2e's model painting checks.
 - **A drag at the end of the casual game's view did nothing.** The game view (`.cg-view`) is a scroll area
   inside a page that scrolls, and it held its overscroll, so once the view reached its end a finger drag moved
   neither the view nor the page and the footer could not be reached from the game. The view now passes the drag
