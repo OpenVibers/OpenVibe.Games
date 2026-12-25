@@ -66,7 +66,7 @@ Production: `pnpm build`, then `DATABASE_URL=… DATABASE_DIRECT_URL=… STATIC_
   interpolation; physics sleep is first-class (settled props cost nothing on the wire).
 - **Data:** [packages/persistence/migrations/](packages/persistence/migrations/) (30 migrations: characters, world,
   props, instances/leases, progress, hauls, inventory rewards, casual, Play sync, telemetry, creator worlds/scripts/
-  teams/assets, surf, AI matches, sharing, outbox, world versions, remix versions, round and haul versions, surf run receipts, version backfill, version scripts). A write-behind flusher means the tick never awaits I/O; SIGTERM
+  teams/assets, surf, AI matches, sharing, outbox, world versions, remix versions, round and haul versions, surf run receipts, version scripts, version backfill). A write-behind flusher means the tick never awaits I/O; SIGTERM
   drains it.
 - **Pages:** `/` (portal; on play.openvibe.games `/` is the game), `/play`, `/editor`, `/worlds`,
   `/achievements`, `/leaderboards`, `/developers`, `/play/vibe-heroes`, `/healthz`, `/api/ready`, `/metrics`.

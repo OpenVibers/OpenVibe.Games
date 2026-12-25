@@ -7,8 +7,16 @@ import { createTestDb } from 'openvibe-sdk/testing'
 import { MIGRATIONS_DIR, openTestDb } from '../testing.js'
 import { openPgStore } from './pgStore.js'
 import { createIdentityRepository } from './platformRepositories.js'
-import { WORLD_VERSIONS_KEPT, createCreatorWorldStore, mapRevision } from './creatorWorlds.js'
+import {
+  WORLD_VERSIONS_KEPT,
+  createCreatorWorldStore,
+  mapRevision,
+  type CreatorWorldStore,
+} from './creatorWorlds.js'
 
+/** Migration 0033: a world published before the versions keeps its map as version 1. */
+const BACKFILL =
+  readdirSync(MIGRATIONS_DIR).find((f) => f.endsWith('_world_versions_backfill.sql')) ?? ''
 const KIM = 'usr_01J0000000000000000000000K'
 const LEE = 'usr_01J0000000000000000000000L'
 const MAP = {
@@ -239,7 +247,7 @@ describe('creator worlds store', () => {
     expect(left.n).toBe(0)
   })
 
-  it('keeps the map a world published before the versions had as version 1 (migration 0031), so its next save is version 2', async () => {
+  it('keeps the map a world published before the versions had as version 1 (migration 0033), so its next save is version 2', async () => {
     const db = await openTestDb()
     const store = createCreatorWorldStore(db)
     const world = await store.create({
@@ -250,13 +258,13 @@ describe('creator worlds store', () => {
       map: { ...MAP, spawn: [5, 1, 5] },
       now: 1,
     })
-    // As a world published before the upgrade is when migration 0031 runs: published, version 0, no versions.
+    // As a world published before the upgrade is when migration 0033 runs: published, version 0, no versions.
     await db.exec(
       sql`UPDATE creator_worlds SET status = 'published', published_at = 2 WHERE id = ${world.id}`,
     )
-    await db.query(readFileSync(join(MIGRATIONS_DIR, '0031_world_versions_backfill.sql'), 'utf8'))
+    await db.query(readFileSync(join(MIGRATIONS_DIR, BACKFILL), 'utf8'))
     expect(await store.get(world.id)).toMatchObject({ version: 1 })
-    await db.query(readFileSync(join(MIGRATIONS_DIR, '0031_world_versions_backfill.sql'), 'utf8'))
+    await db.query(readFileSync(join(MIGRATIONS_DIR, BACKFILL), 'utf8'))
     await store.saveMap(world.id, { ...MAP, spawn: [6, 1, 6] }, null, 3)
     const versions = await store.versions(world.id)
     expect(versions.map((v) => v.version)).toEqual([2, 1])
@@ -448,6 +456,88 @@ describe('creator worlds store', () => {
       [2, null],
       [1, null],
     ])
+  })
+
+  // Each write a draft takes (they all record a pre-0032 version's scripts first, while the world is published).
+  const draftWrites: [string, (store: CreatorWorldStore, id: string) => Promise<unknown>][] = [
+    ['putting a version back', (store, id) => store.restoreVersion(id, 1, mapRevision(MAP), 4)],
+    ['a rename', (store, id) => store.update(id, { title: 'Old, renamed' }, 4)],
+    ['a map save', (store, id) => store.saveMap(id, { ...MAP, spawn: [3, 1, 3] }, null, 4)],
+    [
+      'a scripts save',
+      (store, id) => store.saveScripts(id, [{ id: 'counter', version: '2.0.1-draft' }], 4),
+    ],
+  ]
+  it.each(draftWrites)(
+    "%s on an unpublished world never makes its draft scripts a pre-0032 version's scripts",
+    async (_name, write) => {
+      const db = await openTestDb()
+      const store = createCreatorWorldStore(db)
+      const world = await store.create({
+        ownerSubject: KIM,
+        ownerName: 'kim',
+        title: 'Old',
+        summary: '',
+        map: MAP,
+        now: 1,
+      })
+      await store.saveScripts(world.id, [{ id: 'counter', version: '1.0.0' }], 2)
+      expect((await store.update(world.id, { status: 'published' }, 3))?.version).toBe(1)
+      // As the release before migration 0032 left it: version 1 without its scripts, then the world unpublished and
+      // its scripts edited as a draft.
+      await db.exec(
+        sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
+      )
+      const draft = [{ id: 'counter', version: '2.0.0-draft' }]
+      await db.exec(
+        sql`UPDATE creator_worlds SET status = 'draft', scripts = ${sql.json(draft)} WHERE id = ${world.id}`,
+      )
+      const history = async () =>
+        (await store.versions(world.id)).map((v) => [v.version, v.scripts])
+
+      await write(store, world.id)
+      expect(await history()).toEqual([[1, null]])
+      // Publishing makes the draft the next version; version 1 still has no recorded scripts.
+      const live = await store.scripts(world.id)
+      expect((await store.update(world.id, { status: 'published' }, 5))?.version).toBe(2)
+      expect(await history()).toEqual([
+        [2, live],
+        [1, null],
+      ])
+    },
+  )
+
+  it("a database that already ran main's migration 0032 still takes the version backfill and backfills", async () => {
+    // Production has 0032 (the version scripts) applied, and the runner refuses a migration numbered below one already
+    // applied, so the boot migration would stop the server. Migrate as production is, then with this release.
+    const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql'))
+    const mine = files.filter((f) => f.endsWith('_world_versions_backfill.sql'))
+    expect(mine).toHaveLength(1)
+    const before = files.filter((f) => f <= '0032_world_version_scripts.sql' && !mine.includes(f))
+    expect(before).toContain('0032_world_version_scripts.sql')
+    const dir = mkdtempSync(join(tmpdir(), 'games-migrations-'))
+    for (const f of before) copyFileSync(join(MIGRATIONS_DIR, f), join(dir, f))
+    const test = await createTestDb({ migrations: dir, store: 'pglite', service: 'games' })
+    try {
+      const store = createCreatorWorldStore(test.db)
+      const world = await store.create({
+        ownerSubject: KIM,
+        ownerName: 'kim',
+        title: 'Old',
+        summary: '',
+        map: MAP,
+        now: 1,
+      })
+      await test.db.exec(
+        sql`UPDATE creator_worlds SET status = 'published', published_at = 2 WHERE id = ${world.id}`,
+      )
+      await test.db.migrate({ dir: MIGRATIONS_DIR })
+      expect(await store.get(world.id)).toMatchObject({ version: 1 })
+      expect((await store.versions(world.id)).map((v) => v.version)).toEqual([1])
+    } finally {
+      await test.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it("a database that already ran main's migration 0028 still takes the version scripts column", async () => {

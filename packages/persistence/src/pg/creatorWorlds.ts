@@ -110,14 +110,17 @@ function fromRow(row: Row): CreatorWorld {
 }
 
 /**
- * A newest version kept before scripts were recorded (migration 0032) gets the world's scripts as they are now: they
- * are the ones players run with it. Call inside a transaction before the world's scripts change, so a later put back
- * of that version brings them back instead of leaving the new ones in place.
+ * A newest version kept before scripts were recorded (migration 0032) gets the world's scripts as they are now, while
+ * the world is published: they are the ones players run with it. An unpublished world's scripts are the owner's draft,
+ * not what players had, so its versions stay as they were kept (a later publication cuts the draft as a new version).
+ * Call inside a transaction before the world's scripts change, so a later put back of that version brings them back
+ * instead of leaving the new ones in place.
  */
 async function recordLiveScripts(db: Db, id: string): Promise<void> {
   await db.exec(sql`
     UPDATE creator_world_versions v SET scripts = w.scripts FROM creator_worlds w
-    WHERE w.id = ${id} AND v.world_id = w.id AND v.version = w.version AND v.scripts IS NULL
+    WHERE w.id = ${id} AND w.status = 'published' AND v.world_id = w.id AND v.version = w.version
+      AND v.scripts IS NULL
   `)
 }
 
