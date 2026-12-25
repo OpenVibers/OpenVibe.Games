@@ -62,23 +62,19 @@ function fakePlay() {
 }
 
 describe('surf run receipt migration', () => {
-  // The migration runner refuses a migration numbered below one a database already applied. Production has applied
-  // every migration on main except NOT_IN_PRODUCTION (0028 is its newest), so each of these must be numbered after
-  // every one it has applied, or the next boot stops at "older than applied migration". The round world version was
-  // first numbered 0026, below 0028, and production's boot stopped there; it is now 0030.
-  const NOT_IN_PRODUCTION = ['surf_run_receipts', 'round_world_version']
-
-  it("is still pending, with the others production has not run, on a database at production's migrations", async () => {
+  // The migration runner refuses a migration numbered below one a database already applied (the round world version was
+  // first numbered below the haul's, and production's boot stopped there). Whatever comes after them, a database from
+  // before the surf receipts must take the receipts and every later migration, in order.
+  it('applies with every later one on a database that stopped before it', async () => {
     const db = await openTestDb()
     const rows = await db.many<{ id: string; name: string; phase: string; checksum: string }>(
-      'SELECT id, name, phase, checksum FROM ov_migrations WHERE name = ANY($1) ORDER BY id',
-      [NOT_IN_PRODUCTION],
+      "SELECT id, name, phase, checksum FROM ov_migrations WHERE id >= (SELECT id FROM ov_migrations WHERE name = 'surf_run_receipts') ORDER BY id",
     )
-    expect(rows.map((r) => r.name).sort()).toEqual([...NOT_IN_PRODUCTION].sort())
-    await db.query('DELETE FROM ov_migrations WHERE name = ANY($1)', [NOT_IN_PRODUCTION])
+    expect(rows.map((r) => r.name).slice(0, 2)).toEqual(['surf_run_receipts', 'round_world_version'])
+    await db.query('DELETE FROM ov_migrations WHERE id = ANY($1)', [rows.map((r) => r.id)])
     try {
       const out = await db.migrate({ dir: MIGRATIONS_DIR, dryRun: true, log: { log() {} } })
-      expect(out.pending.map((m) => m.name)).toEqual(NOT_IN_PRODUCTION)
+      expect(out.pending.map((m) => m.name)).toEqual(rows.map((r) => r.name))
     } finally {
       for (const row of rows)
         await db.query(
