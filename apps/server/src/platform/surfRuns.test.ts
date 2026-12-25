@@ -62,25 +62,34 @@ function fakePlay() {
 }
 
 describe('surf run receipt migration', () => {
-  // The migration runner refuses a migration numbered below one a database already applied. Production has applied
-  // every migration on main except NOT_IN_PRODUCTION (0028 is its newest), so each of these must be numbered after
-  // every one it has applied, or the next boot stops at "older than applied migration". The round world version was
-  // first numbered 0026, below 0028, and production's boot stopped there; it is now 0030.
-  const NOT_IN_PRODUCTION = ['surf_run_receipts', 'round_world_version']
+  // The migration runner refuses a migration numbered below one a database already applied: the round world version
+  // was first numbered 0026, below the 0028 production had applied, and production's boot stopped there. Production
+  // has applied these (0026 and 0027 were never used); a migration it has not run must be numbered after all of them.
+  // A new migration numbered after 0030 needs no change here.
+  const PRODUCTION_APPLIED = [
+    ...Array.from({ length: 25 }, (_, i) => String(i + 1).padStart(4, '0')),
+    '0028',
+    '0029',
+    '0030',
+  ]
 
-  it("is still pending, with the others production has not run, on a database at production's migrations", async () => {
+  it("boots a database at production's migrations and takes every later one, in order", async () => {
     const db = await openTestDb()
-    const rows = await db.many<{ id: string; name: string; phase: string; checksum: string }>(
-      'SELECT id, name, phase, checksum FROM ov_migrations WHERE name = ANY($1) ORDER BY id',
-      [NOT_IN_PRODUCTION],
+    const all = await db.many<{ id: string; name: string; phase: string; checksum: string }>(
+      'SELECT id, name, phase, checksum FROM ov_migrations ORDER BY id',
     )
-    expect(rows.map((r) => r.name).sort()).toEqual([...NOT_IN_PRODUCTION].sort())
-    await db.query('DELETE FROM ov_migrations WHERE name = ANY($1)', [NOT_IN_PRODUCTION])
+    expect(PRODUCTION_APPLIED.filter((id) => !all.some((r) => r.id === id))).toEqual([])
+    expect(all.find((r) => r.id === '0029')?.name).toBe('surf_run_receipts')
+    const unapplied = all.filter((r) => !PRODUCTION_APPLIED.includes(r.id))
+    await db.query('DELETE FROM ov_migrations WHERE id = ANY($1)', [unapplied.map((r) => r.id)])
     try {
       const out = await db.migrate({ dir: MIGRATIONS_DIR, dryRun: true, log: { log() {} } })
-      expect(out.pending.map((m) => m.name)).toEqual(NOT_IN_PRODUCTION)
+      // A contract migration waiting out its window holds itself and those after it; that boot still goes on.
+      const next = [...out.pending.map((m) => m.id), ...out.held.slice(0, 1).map((h) => h.id)]
+      expect(next).toEqual(unapplied.map((r) => r.id).slice(0, next.length))
+      if (out.held.length === 0) expect(next).toEqual(unapplied.map((r) => r.id))
     } finally {
-      for (const row of rows)
+      for (const row of unapplied)
         await db.query(
           'INSERT INTO ov_migrations (id, name, phase, checksum) VALUES ($1, $2, $3, $4)',
           [row.id, row.name, row.phase, row.checksum],
