@@ -304,8 +304,8 @@ Events deliveries) and `OV_NETWORK_AUTH_URL` live in `/etc/openvibe/games.env`, 
 between services.
 
 <!-- versions:start -->
-- openvibe-contracts: v0.467.0
-- openvibe-sdk: v0.226.0
+- openvibe-contracts: v0.498.0
+- openvibe-sdk: v0.247.0
 - openvibe-shared: v4.466.0
 - openvibe-publishing: v1.7.0
 <!-- versions:end -->

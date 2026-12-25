@@ -89,6 +89,7 @@ import { handleResultPage } from './net/resultPage.js'
 import type { RoundResult } from './game/salvageRush.js'
 import { handleGameRead } from './net/gameRoutes.js'
 import { createPlayProxy } from './net/playRoutes.js'
+import { parseSeason, seasonReads } from './game/season.js'
 import { createPlayBoards } from './platform/playBoards.js'
 import { PgSurfRecords, createSurfPlay, surfBoardId } from './platform/surfRuns.js'
 import { handleSurfRead } from './net/surfRoutes.js'
@@ -425,8 +426,8 @@ async function main(): Promise<void> {
         : {}),
       ...(config.placeId === 'salvage-rush'
         ? {
-            roundFinished: (roundId: string, results: RoundResult[]) => {
-              progressWriter.submit(`0:${roundId}`, results)
+            roundFinished: (roundId: string, results: RoundResult[], worldVersion: string) => {
+              progressWriter.submit(`0:${roundId}`, results, worldVersion)
             },
             bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
           }
@@ -504,8 +505,8 @@ async function main(): Promise<void> {
             : {}),
           ...(config.placeId === 'salvage-rush'
             ? {
-                roundFinished: (roundId: string, results: RoundResult[]) => {
-                  progressWriter.submit(`${slot}:${roundId}`, results)
+                roundFinished: (roundId: string, results: RoundResult[], worldVersion: string) => {
+                  progressWriter.submit(`${slot}:${roundId}`, results, worldVersion)
                 },
                 bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
               }
@@ -616,8 +617,8 @@ async function main(): Promise<void> {
                 progressWriter.submitMilestone(key, milestone),
             }
           : {
-              roundFinished: (roundId: string, results: RoundResult[]) =>
-                progressWriter.submit(`${slot}:${roundId}`, results),
+              roundFinished: (roundId: string, results: RoundResult[], worldVersion: string) =>
+                progressWriter.submit(`${slot}:${roundId}`, results, worldVersion),
               bestScore: (key: string) => playerBestScore(db, 'salvage-rush', key),
             }),
       },
@@ -1008,8 +1009,11 @@ async function main(): Promise<void> {
   })
   // The Achievements, Leaderboards and Developers pages read Play through these routes (server-side,
   // public reads); the pages themselves are part of this site, not play.openvibe.network.
+  // GAMES_SEASON (unset = no season) splits the Salvage Rush and haul boards into inside and outside the season.
+  const season = parseSeason(process.env.GAMES_SEASON)
   const playPages = createPlayProxy({
     url: config.platform.playUrl,
+    season: season ? seasonReads(db, season) : null,
     limits: actorLimits,
     address: (request) => resolveClientAddress(request, config.trustProxy),
     log: log.child({ system: 'play-pages' }),

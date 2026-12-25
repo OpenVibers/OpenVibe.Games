@@ -755,6 +755,14 @@ export async function bootEditor(): Promise<void> {
         keyOf: editorToken,
         nameOf: defaultEditorName,
         onRemoteSaved: () => void saveController.pollRemote(),
+        // A welcomed session holds nothing yet: what was selected (and its
+        // lock request) before the welcome, or while reconnecting, never
+        // reached the server, so say it again now.
+        onReady: () => {
+          lockedForSelection = []
+          connection.sendSelection(selection.ids())
+          syncSelectionLocks()
+        },
         onLockDenied: (owner) => ui.setMessage(`🔒 held by ${owner} — you have read-only access`),
         onChange: () => {
           refreshVisuals()
@@ -1037,11 +1045,11 @@ export async function bootEditor(): Promise<void> {
     placement.resetYaw()
     refreshPivot()
     ui.refreshTools()
-    // The brush row of the terrain and paint tools takes its height from the
-    // canvas. The ResizeObserver below catches that only after the next frame
-    // has drawn and been picked at the old size, so the first stroke after a
-    // tool change could aim at one pixel and land on another. Resizing here
-    // keeps the render buffer and picking on the canvas the user now sees.
+    // The brush row just appeared or went away, and the canvas changed size
+    // with it. The ResizeObserver below only catches up on a later frame;
+    // until then the render buffer, the camera's projection and every pick
+    // still use the old size, so the first stroke after picking a tool landed
+    // beside the point the cursor showed. Follow the canvas now.
     engine.resize()
     refreshVisuals()
   })

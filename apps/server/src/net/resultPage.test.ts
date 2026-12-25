@@ -2,12 +2,19 @@ import { describe, expect, it } from 'vitest'
 import { SALVAGE_RUSH_PACK } from '@openvibe/content/salvage-rush'
 import { resultPageHtml, resultPageUrl, type ResultPageInput } from './resultPage.js'
 
-const row = (accountKey: string, name: string, score: number, rank: number) => ({
+const row = (
+  accountKey: string,
+  name: string,
+  score: number,
+  rank: number,
+  worldVersion: string | null = null,
+) => ({
   accountKey,
   playerName: name,
   score,
   rank,
   finishedAt: 1_700_000_000_000,
+  worldVersion,
 })
 
 const input = (over: Partial<ResultPageInput> = {}): ResultPageInput => ({
@@ -34,6 +41,15 @@ describe('the result page of a round', () => {
     expect(html).toContain('You')
     expect(html).toContain('Ada')
     expect(html).toContain('Bo')
+  })
+
+  it('names the world version each score was played on, and none for a row recorded before versions', () => {
+    const html = resultPageHtml(
+      input({ rows: [row('guest:aaa', 'Ada', 12, 1, 'v2-0a1b2c3d'), row('guest:bbb', 'Bo', 5, 2)] }),
+    )
+    expect(html).toContain('Rank 1 of 2 · version v2-0a1b2c3d')
+    expect(html).toContain('Rank 2 of 2')
+    expect(html).not.toContain('Rank 2 of 2 · version')
   })
 
   it('says so plainly when the viewer has no round on record', () => {
