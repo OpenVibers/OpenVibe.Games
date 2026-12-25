@@ -262,6 +262,48 @@ describe('/api/worlds', () => {
     expect(calls.applied.length).toBe(applied)
   })
 
+  it("puts a version's scripts back with it, and a running world restarts to run them", async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Scripted' })).body.id)
+    const hello = {
+      format: 'games-quickjs@1',
+      id: 'hello',
+      version: '1.0.0',
+      entry: 'main.js',
+      source: 'function onPlayerJoin(e) { game.emit("hi", {}) }',
+      capabilities: ['world.emit'],
+      hooks: ['onPlayerJoin'],
+    }
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    // A published world's script save is its next version, and the list names each version's scripts.
+    expect((await call('PUT', `/api/worlds/${id}/scripts`, 'kim', { scripts: [hello] })).status).toBe(200)
+    const listed = (await call('GET', `/api/worlds/${id}/versions`)).body.versions as {
+      version: number
+      scripts: unknown
+    }[]
+    expect(listed.map((v) => [v.version, v.scripts])).toEqual([
+      [2, [{ id: 'hello', version: '1.0.0' }]],
+      [1, []],
+    ])
+    // Version 1 had none: putting it back takes the script out and restarts the world instead of reloading its map.
+    const restarts = calls.scripts.length
+    const applied = calls.applied.length
+    const seen = String((await call('GET', `/api/worlds/${id}/map`, 'kim')).etag)
+    const restored = await call('POST', `/api/worlds/${id}/versions/1/restore`, 'kim', undefined, {
+      'if-match': seen,
+    })
+    expect(restored.body).toMatchObject({ version: 3 })
+    expect(calls.scripts.slice(restarts)).toEqual([id])
+    expect(calls.applied.length).toBe(applied)
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([])
+    // Version 2 again: the script comes back.
+    await call('POST', `/api/worlds/${id}/versions/2/restore`, 'kim', undefined, {
+      'if-match': String(restored.etag),
+    })
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([hello])
+    expect(calls.scripts.slice(restarts)).toEqual([id, id])
+  })
+
   it('builds a world as a team: an invite link adds editors who save its map and scripts; the owner keeps the rest', async () => {
     const { call, store } = await setup(2)
     const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Team base' })).body.id)

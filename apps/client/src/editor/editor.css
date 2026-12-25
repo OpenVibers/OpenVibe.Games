@@ -968,6 +968,11 @@ select:disabled {
 .versions-status:empty {
   display: none;
 }
+.versions-scripts {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .versions-live {
   margin-left: 6px;
   padding: 0 6px;

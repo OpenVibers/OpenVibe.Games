@@ -87,6 +87,24 @@ describe('VersionsPanel', () => {
     expect(api.calls.every((c) => c.auth === 'Bearer tok')).toBe(true)
   })
 
+  it("names each version's scripts, and says nothing for one kept before scripts were recorded", async () => {
+    const api = server('owner', [
+      {
+        ...v(3, true),
+        scripts: [
+          { id: 'greet', version: '1.0.0' },
+          { id: 'race', version: '2.1.0' },
+        ],
+      },
+      { ...v(2), scripts: [] },
+      { ...v(1), scripts: null },
+    ])
+    const { panel: p } = panel({ fetch: api.fetch })
+    await p.load()
+    const said = rows().map((r) => r.querySelector('.versions-scripts')?.textContent ?? null)
+    expect(said).toEqual(['Scripts: greet 1.0.0, race 2.1.0', 'No scripts', null])
+  })
+
   it('a team editor sees the list but no put back, and is told why', async () => {
     const api = server('editor', [v(2, true), v(1)])
     const { panel: p } = panel({ fetch: api.fetch })

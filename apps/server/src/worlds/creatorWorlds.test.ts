@@ -303,3 +303,84 @@ it("runs a world's own scripts in its room, each with only what it asked for (GA
     await hub.shutdown()
   }
 }, 30_000)
+
+it("ties a world's scripts to its versions: a script over its tick budget is put back with the version before it", async () => {
+  const db = await openTestDb()
+  const worlds = createCreatorWorldStore(db)
+  const world = await worlds.create({
+    ownerSubject: KIM,
+    ownerName: 'kim',
+    title: 'Budget',
+    summary: '',
+    map: emptyMapV2(),
+    now: 1,
+  })
+  expect((await worlds.update(world.id, { status: 'published' }, 2))?.version).toBe(1)
+  const script = (version: string, onTick: string) => ({
+    format: 'games-quickjs@1',
+    id: 'counter',
+    version,
+    entry: 'counter.js',
+    hooks: ['onTick'],
+    source: `let n = 0; function onTick() { ${onTick} }`,
+  })
+  // Saving a published world's scripts is a version of its own: 2 counts, 3 never returns from its tick.
+  expect((await worlds.saveScripts(world.id, [script('1.0.0', 'n++')], 3))?.version).toBe(2)
+  expect((await worlds.saveScripts(world.id, [script('1.1.0', 'for (;;) n++')], 4))?.version).toBe(
+    3,
+  )
+  expect((await worlds.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([
+    [3, [{ id: 'counter', version: '1.1.0' }]],
+    [2, [{ id: 'counter', version: '1.0.0' }]],
+    [1, []],
+  ])
+
+  const placeId = `world:${world.id}`
+  const roomStore = openPgStore(db, { placeId })
+  await roomStore.ensurePlace(world.title)
+  const runStored = async () => {
+    const { scripts, issues } = creatorScriptsOf(await worlds.scripts(world.id))
+    expect(issues).toEqual([])
+    const content = createContent([{ mods: scripts }], creatorWorldPack(world.id))
+    const host = await worldScriptsFactory(log)(content, placeId, 0, roomStore)
+    if (!host) throw new Error('no script host')
+    await host.start()
+    for (let tick = 1; tick <= 3; tick++) host.tick(tick, 1 / 30)
+    const status = host.status()
+    host.dispose()
+    return status.map((s) => ({ id: s.id, version: s.version, state: s.state, reason: s.reason }))
+  }
+  // Version 3's tick spends its whole budget: the host turns the script off for this room.
+  expect(await runStored()).toEqual([
+    { id: 'counter', version: '1.1.0', state: 'disabled', reason: 'cpu' },
+  ])
+
+  // The owner puts version 2 back: its script comes back with its map, as the newest version.
+  // The owner restores what they saw: the map revision is required (If-Match on the route).
+  const seen = async () => (await worlds.get(world.id))?.revision ?? ''
+  const restored = await worlds.restoreVersion(world.id, 2, await seen(), 5)
+  expect(restored).toMatchObject({ scriptsChanged: true, world: { version: 4 } })
+  expect((await worlds.versions(world.id))[0]?.scripts).toEqual([
+    { id: 'counter', version: '1.0.0' },
+  ])
+  expect(await runStored()).toEqual([
+    { id: 'counter', version: '1.0.0', state: 'running', reason: null },
+  ])
+  // Putting the same version back again changes nothing and keeps no new version.
+  expect(await worlds.restoreVersion(world.id, 4, await seen(), 6)).toMatchObject({
+    scriptsChanged: false,
+    world: { version: 4 },
+  })
+
+  // A version kept before scripts were recorded leaves the world's scripts as they are.
+  await db.exec(
+    sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id} AND version = 1`,
+  )
+  expect((await worlds.versions(world.id)).at(-1)?.scripts).toBeNull()
+  expect(await worlds.restoreVersion(world.id, 1, await seen(), 7)).toMatchObject({
+    scriptsChanged: false,
+  })
+  expect(creatorScriptsOf(await worlds.scripts(world.id)).scripts.map((s) => s.version)).toEqual([
+    '1.0.0',
+  ])
+}, 30_000)

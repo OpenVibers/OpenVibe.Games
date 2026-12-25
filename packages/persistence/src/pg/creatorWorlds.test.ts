@@ -1,7 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { sql } from 'openvibe-sdk/db'
+import { createTestDb } from 'openvibe-sdk/testing'
 import { MIGRATIONS_DIR, openTestDb } from '../testing.js'
 import { openPgStore } from './pgStore.js'
 import { createIdentityRepository } from './platformRepositories.js'
@@ -200,7 +202,10 @@ describe('creator worlds store', () => {
     const revision = (await store.get(world.id))?.revision ?? ''
     expect(await store.restoreVersion(world.id, 1, revision, 50)).toBeNull()
     const restored = await store.restoreVersion(world.id, 4, revision, 51)
-    expect(restored).toMatchObject({ version: WORLD_VERSIONS_KEPT + 4 })
+    expect(restored).toMatchObject({
+      scriptsChanged: false,
+      world: { version: WORLD_VERSIONS_KEPT + 4 },
+    })
     expect((await store.map(world.id))?.map).toMatchObject({ spawn: [3, 1, 3] })
 
     // The export carries the kept versions newest first, maps included, and says how many are no longer kept.
@@ -217,6 +222,16 @@ describe('creator worlds store', () => {
     })
     expect(exported.versions.at(-1)?.version).toBe(5)
     expect(exported.versions_not_kept).toBe(4)
+
+    // It carries each version's scripts and the world's own.
+    await store.saveScripts(world.id, [{ id: 'hello', version: '1.0.0' }], 52)
+    const withScripts = (await identity.exportSubject(KIM)).creatorWorlds[0] as {
+      scripts: unknown[]
+      versions: { scripts: unknown }[]
+    }
+    expect(withScripts.versions).toHaveLength(WORLD_VERSIONS_KEPT)
+    expect(withScripts.versions[0]?.scripts).toEqual([{ id: 'hello', version: '1.0.0' }])
+    expect(withScripts.scripts).toEqual([{ id: 'hello', version: '1.0.0' }])
     await identity.eraseSubjects([KIM])
     const left = await db.one<{ n: number }>(
       sql`SELECT count(*)::int AS n FROM creator_world_versions`,
@@ -247,7 +262,9 @@ describe('creator worlds store', () => {
     expect(versions.map((v) => v.version)).toEqual([2, 1])
     // The public baseline players had stays restorable.
     const revision = (await store.get(world.id))?.revision ?? ''
-    expect(await store.restoreVersion(world.id, 1, revision, 4)).toMatchObject({ version: 3 })
+    expect(await store.restoreVersion(world.id, 1, revision, 4)).toMatchObject({
+      world: { version: 3 },
+    })
     expect((await store.map(world.id))?.map).toMatchObject({ spawn: [5, 1, 5] })
   })
 
@@ -278,16 +295,59 @@ describe('creator worlds store', () => {
     // Once the draft is a kept version (published), the current revision puts version 1 back.
     const published = await store.update(world.id, { status: 'published' }, 8)
     expect(published?.version).toBe(3)
-    expect(await store.restoreVersion(world.id, 1, draftRevision, 9)).toMatchObject({ version: 4 })
+    expect(await store.restoreVersion(world.id, 1, draftRevision, 9)).toMatchObject({
+      world: { version: 4 },
+    })
     expect((await store.map(world.id))?.map).toMatchObject({ spawn: [1, 1, 1] })
     // A draft whose map is a kept version loses nothing: it is restorable as well.
     await store.update(world.id, { status: 'draft' }, 10)
     const now = (await store.get(world.id))?.revision ?? ''
     expect(await store.restoreVersion(world.id, 3, now, 11)).toMatchObject({
-      status: 'draft',
-      version: 4,
+      world: { status: 'draft', version: 4 },
     })
     expect((await store.map(world.id))?.map).toMatchObject({ spawn: [77, 1, 77] })
+  })
+
+  it('never puts a version over draft scripts that are no kept version, since a put back brings its scripts back', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const world = await store.create({
+      ownerSubject: KIM,
+      ownerName: 'kim',
+      title: 'Scripts',
+      summary: '',
+      map: MAP,
+      now: 1,
+    })
+    const revision = mapRevision(MAP)
+    const good = [{ id: 'counter', version: '1.0.0' }]
+    const draft = [{ id: 'counter', version: '2.0.0-draft' }]
+    await store.update(world.id, { status: 'published' }, 2)
+    expect((await store.saveScripts(world.id, good, 3))?.version).toBe(2)
+    // Unpublished, then scripted: 2.0.0-draft is the owner's work and in no version.
+    await store.update(world.id, { status: 'draft' }, 4)
+    expect((await store.saveScripts(world.id, draft, 5))?.version).toBe(2)
+    expect(await store.restoreVersion(world.id, 1, revision, 6)).toBe('draft_not_kept')
+    expect(await store.restoreVersion(world.id, 2, revision, 7)).toBe('draft_not_kept')
+    expect(await store.scripts(world.id)).toEqual(draft)
+    // A version kept before scripts were recorded would leave them alone, so it may be put back.
+    await db.exec(
+      sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id} AND version = 1`,
+    )
+    expect(await store.restoreVersion(world.id, 1, revision, 8)).toMatchObject({
+      scriptsChanged: false,
+      world: { version: 2 },
+    })
+    expect(await store.scripts(world.id)).toEqual(draft)
+    // Once the draft scripts are a kept version (published), version 2's come back as the next version, even though
+    // its map is the one the world has.
+    expect((await store.update(world.id, { status: 'published' }, 9))?.version).toBe(3)
+    expect(await store.restoreVersion(world.id, 2, revision, 10)).toMatchObject({
+      scriptsChanged: true,
+      world: { version: 4, revision },
+    })
+    expect(await store.scripts(world.id)).toEqual(good)
+    expect((await store.versions(world.id))[0]).toMatchObject({ version: 4, scripts: good })
   })
 
   it('treats the same map as no change: no new version, the same revision, no history evicted', async () => {
@@ -315,7 +375,10 @@ describe('creator worlds store', () => {
       before?.revision ?? '',
       30,
     )
-    expect(restored).toMatchObject({ version: WORLD_VERSIONS_KEPT, revision: before?.revision })
+    expect(restored).toMatchObject({
+      scriptsChanged: false,
+      world: { version: WORLD_VERSIONS_KEPT, revision: before?.revision },
+    })
     const stored = (await store.map(world.id))?.map
     expect(await store.saveMap(world.id, stored, before?.revision ?? null, 31)).toMatchObject({
       version: WORLD_VERSIONS_KEPT,
@@ -331,5 +394,83 @@ describe('creator worlds store', () => {
       WORLD_VERSIONS_KEPT,
     )
     expect(await store.versions(world.id)).toEqual(versions)
+  })
+
+  it('a version kept before scripts were recorded gets the scripts that ran with it before they change', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const world = await store.create({
+      ownerSubject: KIM,
+      ownerName: 'kim',
+      title: 'Old',
+      summary: '',
+      map: MAP,
+      now: 1,
+    })
+    const good = [{ id: 'counter', version: '1.0.0' }]
+    const bad = [{ id: 'counter', version: '1.1.0' }]
+    await store.saveScripts(world.id, good, 2)
+    expect((await store.update(world.id, { status: 'published' }, 3))?.version).toBe(1)
+    // The release before migration 0032 kept version 1 without its scripts.
+    await db.exec(
+      sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
+    )
+
+    // Publishing again changes neither its map nor its scripts: no new version.
+    expect((await store.update(world.id, { status: 'published' }, 4))?.version).toBe(1)
+    expect((await store.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([[1, good]])
+
+    // A bad script saved after the deployment: putting version 1 back undoes it.
+    await db.exec(
+      sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
+    )
+    expect((await store.saveScripts(world.id, bad, 5))?.version).toBe(2)
+    expect((await store.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([
+      [2, bad],
+      [1, good],
+    ])
+    expect(await store.restoreVersion(world.id, 1, mapRevision(MAP), 6)).toMatchObject({
+      scriptsChanged: true,
+      world: { version: 3 },
+    })
+    expect(await store.scripts(world.id)).toEqual(good)
+
+    // Putting back a version kept without its scripts leaves them alone, and still records the live version's.
+    await db.exec(
+      sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
+    )
+    expect(await store.restoreVersion(world.id, 2, mapRevision(MAP), 7)).toMatchObject({
+      scriptsChanged: false,
+      world: { version: 3 },
+    })
+    expect((await store.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([
+      [3, good],
+      [2, null],
+      [1, null],
+    ])
+  })
+
+  it("a database that already ran main's migration 0028 still takes the version scripts column", async () => {
+    // The migration runner refuses a migration numbered below one already applied, so the version
+    // scripts column must be numbered after 0028 (the haul world version), which main applied first.
+    const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql'))
+    const mine = files.filter((f) => f.endsWith('_world_version_scripts.sql'))
+    expect(mine).toHaveLength(1)
+    const before = files.filter((f) => f <= '0028_haul_world_version.sql' && !mine.includes(f))
+    expect(before).toContain('0028_haul_world_version.sql')
+    const dir = mkdtempSync(join(tmpdir(), 'games-migrations-'))
+    for (const f of before) copyFileSync(join(MIGRATIONS_DIR, f), join(dir, f))
+    const test = await createTestDb({ migrations: dir, store: 'pglite', service: 'games' })
+    try {
+      await test.db.migrate({ dir: MIGRATIONS_DIR })
+      const column = await test.db.many(
+        sql`SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'creator_world_versions' AND column_name = 'scripts'`,
+      )
+      expect(column).toHaveLength(1)
+    } finally {
+      await test.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
