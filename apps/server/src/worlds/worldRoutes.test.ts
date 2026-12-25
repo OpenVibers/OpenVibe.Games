@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { emptyMapV2, type MapFileV2 } from '@openvibe/content'
+import { emptyMapV2, starterCreatorMap, type MapFileV2 } from '@openvibe/content'
 import { createCreatorWorldStore, type CreatorWorld } from '@openvibe/persistence'
 import { openTestDb } from '@openvibe/persistence/testing'
 import { createConsoleLogger } from '@openvibe/shared'
@@ -157,8 +157,8 @@ describe('/api/worlds', () => {
   it('keeps each published map as a numbered version anyone can list and only the owner can put back', async () => {
     const { call, calls } = await setup(2)
     const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon base' })).body.id)
-    const first: MapFileV2 = { ...emptyMapV2(), spawn: [1, 1, 1] }
-    const second: MapFileV2 = { ...emptyMapV2(), spawn: [2, 1, 2] }
+    const first: MapFileV2 = { ...starterCreatorMap(), spawn: [1, 1, 1] }
+    const second: MapFileV2 = { ...starterCreatorMap(), spawn: [2, 1, 2] }
     // A draft's saves are not versions.
     expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', first)).status).toBe(200)
     expect((await call('GET', `/api/worlds/${id}/versions`, 'kim')).body).toEqual({
@@ -330,6 +330,40 @@ describe('/api/worlds', () => {
     ).toEqual([])
   })
 
+  it('keeps a world whose players would start in the water a draft, and says how to fix it', async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Sea' })).body.id)
+    const publish = () => call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    // The new world's own starter ground, then the same ground with the spawn walked off its edge.
+    const wet: MapFileV2 = { ...starterCreatorMap(), spawn: [95, 1, 0] }
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', wet)).status).toBe(200)
+    const refused = await publish()
+    expect(refused.status).toBe(422)
+    expect(refused.body).toMatchObject({ error: 'spawn_not_on_ground' })
+    expect(String(refused.body.detail)).toContain('Spawn point')
+    expect((await call('GET', `/api/worlds/${id}`, 'kim')).body.status).toBe('draft')
+    expect((await call('GET', '/api/worlds')).body.worlds).toEqual([])
+    expect(calls.events).toEqual([])
+    expect(calls.changed).toEqual([])
+    // An empty map (no ground at all) is refused the same way.
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', emptyMapV2())).status).toBe(200)
+    expect((await publish()).body.error).toBe('spawn_not_on_ground')
+    // The starter ground lifted 3 m with no Spawn point placed: players would start inside it and fall through.
+    const lifted = starterCreatorMap()
+    lifted.terrains = lifted.terrains.map((t) => ({
+      ...t,
+      pos: [0, 3, 0] as [number, number, number],
+    }))
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', lifted)).status).toBe(200)
+    expect((await publish()).body.error).toBe('spawn_not_on_ground')
+    expect((await call('GET', `/api/worlds/${id}`, 'kim')).body.status).toBe('draft')
+    // Back on the ground, it publishes.
+    const dry: MapFileV2 = { ...starterCreatorMap(), spawn: [10, 1, 10] }
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', dry)).status).toBe(200)
+    expect((await publish()).status).toBe(200)
+    expect(calls.events.map((e) => e.event_type)).toEqual(['games.world.published'])
+  })
+
   it('makes a new world on starter ground, not an empty map', async () => {
     const { call } = await setup(2)
     const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Fresh' })).body.id)
@@ -365,7 +399,7 @@ describe('/api/worlds', () => {
     })
     const id = String(made.body.id)
     const map = await call('GET', `/api/worlds/${id}/map`, 'kim')
-    const next: MapFileV2 = { ...emptyMapV2(), spawn: [7, 1, 7] }
+    const next: MapFileV2 = { ...starterCreatorMap(), spawn: [7, 1, 7] }
     await call('PUT', `/api/worlds/${id}/map`, 'kim', next, { 'if-match': map.etag ?? '' })
 
     // Signed in only, and never someone else's draft.
@@ -480,7 +514,7 @@ describe('/api/worlds', () => {
     const refused = await call('PUT', `/api/worlds/${id}/map`, 'kim', uploads)
     expect(refused.status).toBe(422)
     expect(refused.body.issues?.some((i) => i.startsWith('textures:'))).toBe(true)
-    const next: MapFileV2 = { ...emptyMapV2(), spawn: [2, 1, 2] }
+    const next: MapFileV2 = { ...starterCreatorMap(), spawn: [2, 1, 2] }
     const saved = await call('PUT', `/api/worlds/${id}/map`, 'kim', next, {
       'if-match': `W/${map.etag ?? ''}`,
     })

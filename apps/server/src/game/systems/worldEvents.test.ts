@@ -36,7 +36,13 @@ function makeSession(token: string, withLoot = true): PlayerSession {
 
 function makeSystem(
   session: PlayerSession,
-  onHaul: (key: string, extractionId: string, name: string, score: number) => void,
+  onHaul: (
+    key: string,
+    extractionId: string,
+    name: string,
+    score: number,
+    worldVersion: string,
+  ) => void,
 ): { system: WorldEventSystem; sent: ServerMessage[] } {
   const sent: ServerMessage[] = []
   const ctx = {
@@ -69,23 +75,32 @@ describe('extraction scoring', () => {
     const session = makeSession('guest-token-1')
     session.move.pos.x = 60
     session.move.pos.z = 40
-    let haul: { key: string; extractionId: string; name: string; score: number } | null = null
-    const { system, sent } = makeSystem(session, (key, extractionId, name, score) => {
-      haul = { key, extractionId, name, score }
+    let haul: {
+      key: string
+      extractionId: string
+      name: string
+      score: number
+      worldVersion: string
+    } | null = null
+    const { system, sent } = makeSystem(session, (key, extractionId, name, score, worldVersion) => {
+      haul = { key, extractionId, name, score, worldVersion }
     })
     system.extractPlayer(session.entityId, 'evt-1')
+    expect(content.digest).toMatch(/^v2-[0-9a-f]+$/)
+    // The haul names the version the room ran at the extraction: its content digest.
     expect(haul).toEqual({
       key: 'guest-token-1',
       extractionId: 'evt-1',
       name: 'Scrapper',
       score: 130,
+      worldVersion: content.digest,
     })
     expect(session.move.pos.x).toBe(0)
     expect(session.move.pos.y).toBe(1.2)
     expect(session.move.pos.z).toBe(4)
     expect(sent.find((m) => m.t === 'announce')).toMatchObject({
       t: 'announce',
-      text: '🚁 Extracted! 2 stacks secured · 130 haul points.',
+      text: `🚁 Extracted! 2 stacks secured · 130 haul points. World version ${content.digest}.`,
     })
   })
 
