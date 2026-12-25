@@ -227,7 +227,11 @@ export async function recordRound(
   })
 }
 
-/** Record one successful extraction haul (Scraplandia); zero-value extractions are not recorded. */
+/**
+ * Record one successful extraction haul (Scraplandia); zero-value extractions are not recorded. `worldVersion` is the
+ * content digest the room ran when the haul was extracted; null (or empty) only where none is known, and then the row
+ * says "not recorded" rather than a guess. A second record of the same extraction keeps the first row and its version.
+ */
 export async function recordHaul(
   db: Db,
   key: string,
@@ -235,13 +239,15 @@ export async function recordHaul(
   name: string,
   score: number,
   now: number,
+  worldVersion: string | null = null,
 ): Promise<void> {
   if (score <= 0) return
+  const version = worldVersion || null
   await db.tx(async () => {
     const account = accountKey(key)
     await db.exec(sql`
-      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at)
-      VALUES (${account}, ${extractionId}, ${name}, ${score}, ${now})
+      INSERT INTO game_hauls (account_key, extraction_id, player_name, score, finished_at, world_version)
+      VALUES (${account}, ${extractionId}, ${name}, ${score}, ${now}, ${version})
       ON CONFLICT (account_key, extraction_id) DO NOTHING
     `)
     const weekStart = weekStartMs(now)
@@ -266,7 +272,14 @@ export class GameProgressWriter {
   private readonly joined = new Map<string, number>()
   private readonly hauls = new Map<
     string,
-    { key: string; name: string; score: number; extractionId: string; finishedAt: number }
+    {
+      key: string
+      name: string
+      score: number
+      extractionId: string
+      finishedAt: number
+      worldVersion: string | null
+    }
   >()
   /** Achievement unlocks from milestones, one entry per account and achievement. */
   private readonly unlocks = new Map<string, { key: string; achievement: string; at: number }>()
@@ -292,15 +305,20 @@ export class GameProgressWriter {
     void this.flush().catch(this.onError)
   }
 
-  submitHaul(extractionId: string, key: string, name: string, score: number): void {
+  /** `worldVersion` is fixed here, at the extraction, so a mod change before the flush cannot move it. */
+  submitHaul(
+    extractionId: string,
+    key: string,
+    name: string,
+    score: number,
+    worldVersion: string | null = null,
+  ): void {
     if (score <= 0) return
-    this.hauls.set(`${accountKey(key)}\u0000${extractionId}`, {
-      key,
-      name,
-      score,
-      extractionId,
-      finishedAt: Date.now(),
-    })
+    const id = `${accountKey(key)}\u0000${extractionId}`
+    // The same extraction reported again keeps its first entry, as the table keeps its first row.
+    if (!this.hauls.has(id)) {
+      this.hauls.set(id, { key, name, score, extractionId, finishedAt: Date.now(), worldVersion })
+    }
     void this.flush().catch(this.onError)
   }
 
@@ -337,6 +355,7 @@ export class GameProgressWriter {
             haul.name,
             haul.score,
             haul.finishedAt,
+            haul.worldVersion,
           )
           this.hauls.delete(id)
           this.afterCommit?.(haul.key)
