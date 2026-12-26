@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createGamesActorLimits } from '../net/actorLimits.js'
 import type { NetworkUser } from '../net/networkAuth.js'
 import { cleanText, createWorldRoutes, parseIfMatch } from './worldRoutes.js'
+import { createWorldSharing } from './sharing.js'
+import { createWorldAudiences } from './views.js'
 
 const { validate } = createRequire(import.meta.url)('openvibe-contracts') as {
   validate(id: string, v: unknown): { valid: boolean; errors?: unknown }
@@ -31,9 +33,18 @@ afterEach(async () => {
   server = null
 })
 
-async function setup(perPerson = 2, sharing?: unknown) {
+type TestDb = Awaited<ReturnType<typeof openTestDb>>
+type TestStore = ReturnType<typeof createCreatorWorldStore>
+
+/**
+ * `sharing`: a fake, or one built on the test's own database and store (worlds/sharing.ts). The stored audiences are
+ * read from that database as main.ts does (worlds/views.ts), with or without sharing.
+ */
+async function setup(perPerson = 2, sharingOf?: unknown) {
   const db = await openTestDb()
   const store = createCreatorWorldStore(db)
+  const sharing: unknown =
+    typeof sharingOf === 'function' ? (sharingOf as (d: TestDb, s: TestStore) => unknown)(db, store) : sharingOf
   const calls = {
     applied: [] as string[],
     changed: [] as (string | null)[],
@@ -68,6 +79,7 @@ async function setup(perPerson = 2, sharing?: unknown) {
     log: createConsoleLogger({ app: 'world-routes-test' }, 'error'),
     perPerson,
     ...(sharing ? { sharing: sharing as never } : {}),
+    audiences: createWorldAudiences(db),
     indexNow: {
       siteUrl: 'https://openvibe.games',
       client: {
@@ -127,7 +139,13 @@ async function setup(perPerson = 2, sharing?: unknown) {
       },
     }
   }
-  return { call, calls, store }
+  return { call, calls, store, db }
+}
+
+/** The views ref of world `id` in a list, or 'not listed' when the list leaves it out. */
+const listed = (worlds: Record<string, unknown>[] | undefined, id: string): unknown => {
+  const found = worlds?.find((w) => w.id === id)
+  return found ? found.views_ref : 'not listed'
 }
 
 describe('/api/worlds', () => {
@@ -159,6 +177,179 @@ describe('/api/worlds', () => {
     expect(calls.indexNow).toEqual([[worldUrl, sitemap], [worldUrl, sitemap]])
     expect((await call('PATCH', path, 'staff', { status: 'hidden' })).status).toBe(200)
     expect(calls.indexNow).toHaveLength(2)
+  })
+
+  it("names a world's views ref only while it is published, in the list and in the owner's own", async () => {
+    const { call } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    const own = async () => (await call('GET', '/api/worlds/mine', 'kim')).body.worlds?.[0]?.views_ref
+    expect(await own()).toBeNull()
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    expect((await call('GET', '/api/worlds')).body.worlds?.[0]?.views_ref).toBe(`games:world:${id}`)
+    expect((await call('GET', `/api/worlds/${id}`)).body.views_ref).toBe(`games:world:${id}`)
+    expect(await own()).toBe(`games:world:${id}`)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })).status).toBe(200)
+    expect(await own()).toBeNull()
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'staff', { status: 'hidden' })).status).toBe(200)
+    expect(await own()).toBeNull()
+  })
+
+  it('names no views ref for a published world its owner set to Only me on the Share sheet', async () => {
+    let sharing: ReturnType<typeof createWorldSharing> | null = null
+    const { call, store } = await setup(2, (db: TestDb, s: TestStore) => {
+      sharing = createWorldSharing({
+        db,
+        store: s,
+        log: createConsoleLogger({ app: 'world-routes-test' }, 'error'),
+        network: {
+          async json(input) {
+            if (input.path === '/internal/identity/resolve-batch') return { results: {} }
+            return {}
+          },
+        },
+        events: { async publish() {} },
+        notify: async () => {},
+      })
+      return sharing
+    })
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    const ref = `games:world:${id}`
+    const refs = async () => ({
+      // Narrowed, it is out of the public list altogether (title and owner included).
+      list: listed((await call('GET', '/api/worlds')).body.worlds, id),
+      guest: await (async () => {
+        const got = await call('GET', `/api/worlds/${id}`)
+        // Narrowed, it is not the guest's to read at all.
+        return got.status === 404 ? 'not found' : got.body.views_ref
+      })(),
+      own: (await call('GET', '/api/worlds/mine', 'kim')).body.worlds?.[0]?.views_ref,
+    })
+    expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
+    // The sheet narrows the audience and leaves the status: it stays published, and is nobody's to count.
+    const owner = sharing!.viewer(USERS.kim ?? null)
+    if (!owner) throw new Error('no owner viewer')
+    await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'private' })
+    expect((await store.get(id))?.status).toBe('published')
+    expect(await refs()).toEqual({ list: 'not listed', guest: 'not found', own: null })
+    // Everyone again: counted again.
+    await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'public' })
+    expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
+  })
+
+  it("names no views ref for an owner's Only me world after a restart without the platform (sharing off)", async () => {
+    // No OV_OAUTH_CLIENT_SECRET: no sharing client, but the owner's share row is still in the database.
+    const { call, db } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    const ref = `games:world:${id}`
+    const refs = async () => ({
+      // Narrowed, it is out of the public list altogether (title and owner included).
+      list: listed((await call('GET', '/api/worlds')).body.worlds, id),
+      guest: await (async () => {
+        const got = await call('GET', `/api/worlds/${id}`)
+        // Narrowed, it is not the guest's to read at all.
+        return got.status === 404 ? 'not found' : got.body.views_ref
+      })(),
+      own: (await call('GET', '/api/worlds/mine', 'kim')).body.worlds?.[0]?.views_ref,
+    })
+    // No row yet: the status is the audience.
+    expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $2::jsonb, 'private')`,
+      [id, JSON.stringify({ type: 'user', id: KIM })],
+    )
+    expect(await refs()).toEqual({ list: 'not listed', guest: 'not found', own: null })
+    await db.exec(`UPDATE shares SET audience = 'public' WHERE resource_id = $1`, [id])
+    expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
+  })
+
+  it("keeps a published world its owner set to Only me (sharing off, the stored row) from everyone the row does not admit", async () => {
+    const { call, db } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    // Everyone (no row yet): anyone reads it, its map and its versions, and may remix it.
+    expect((await call('GET', `/api/worlds/${id}/map`)).status).toBe(200)
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $2::jsonb, 'private')`,
+      [id, JSON.stringify({ type: 'user', id: KIM })],
+    )
+    for (const as of [undefined, 'lee', 'guest']) {
+      expect((await call('GET', `/api/worlds/${id}/map`, as)).status).toBe(404)
+      expect((await call('GET', `/api/worlds/${id}`, as)).status).toBe(404)
+      expect((await call('GET', `/api/worlds/${id}/versions`, as)).status).toBe(404)
+    }
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(404)
+    // Its owner and staff still read it.
+    for (const as of ['kim', 'staff']) {
+      expect((await call('GET', `/api/worlds/${id}/map`, as)).status).toBe(200)
+      expect((await call('GET', `/api/worlds/${id}`, as)).status).toBe(200)
+    }
+    // Specific people is the same for whoever is not on the list; Anyone with the link opens it again.
+    await db.exec(`UPDATE shares SET audience = 'people' WHERE resource_id = $1`, [id])
+    expect((await call('GET', `/api/worlds/${id}/map`)).status).toBe(404)
+    await db.exec(`UPDATE shares SET audience = 'link' WHERE resource_id = $1`, [id])
+    expect((await call('GET', `/api/worlds/${id}/map`)).status).toBe(200)
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(201)
+  })
+
+  it('lists a published world for a guest only while its audience is Everyone: no title or owner once narrowed', async () => {
+    const { call, db } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Secret moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    const seen = async () => {
+      const body = JSON.stringify((await call('GET', '/api/worlds')).body)
+      return body.includes(id) || body.includes('Secret moon') || body.includes('"owner":"kim"')
+    }
+    expect(await seen()).toBe(true)
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $2::jsonb, 'private')`,
+      [id, JSON.stringify({ type: 'user', id: KIM })],
+    )
+    for (const audience of ['private', 'people', 'link']) {
+      await db.exec(`UPDATE shares SET audience = $2 WHERE resource_id = $1`, [id, audience])
+      expect({ audience, seen: await seen() }).toEqual({ audience, seen: false })
+    }
+    await db.exec(`UPDATE shares SET audience = 'public' WHERE resource_id = $1`, [id])
+    expect(await seen()).toBe(true)
+  })
+
+  it('lets a listed recipient remix a published world narrowed to Specific people, and nobody else on it', async () => {
+    const people = new Set([LEE])
+    const sharing = {
+      canView: async (user: NetworkUser | null, _id: string) => !!user?.subjectId && people.has(user.subjectId),
+      register: async () => {},
+      syncFromStatus: async () => {},
+    }
+    const { call, db } = await setup(2, sharing)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $2::jsonb, 'people')`,
+      [id, JSON.stringify({ type: 'user', id: KIM })],
+    )
+    // The page's "Remix it" for someone on the list: the same gate as its map.
+    expect((await call('GET', `/api/worlds/${id}/map`, 'lee')).status).toBe(200)
+    const remix = await call('POST', `/api/worlds/${id}/remix`, 'lee')
+    expect(remix.status).toBe(201)
+    expect(remix.body).toMatchObject({ owner: 'lee', remixed_from: { id } })
+    // Taken off the list, lee gets the missing answer; without an account, the sign-in one.
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'sam')).status).toBe(401)
+    people.delete(LEE)
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(404)
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'guest')).status).toBe(401)
+    // A draft shared with them is theirs to try, not to copy; a hidden world is nobody's to copy.
+    people.add(LEE)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })).status).toBe(200)
+    expect((await call('GET', `/api/worlds/${id}/map`, 'lee')).status).toBe(200)
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(404)
+    // The owner still remixes their own draft.
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'kim')).status).toBe(201)
   })
 
   it('cleans titles: trimmed, control characters out, length capped', () => {

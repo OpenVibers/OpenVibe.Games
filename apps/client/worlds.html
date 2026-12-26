@@ -193,6 +193,10 @@
         font-size: 14px;
         color: var(--text-faint);
       }
+      /* A published world's views close its stats line; the dot only once the number is there. */
+      .card .stats [data-ov-view-count]:not(:empty)::before {
+        content: '·';
+      }
       .card .summary {
         margin: 0;
         color: var(--text-dim);

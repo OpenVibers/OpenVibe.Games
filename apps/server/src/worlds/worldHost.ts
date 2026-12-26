@@ -25,6 +25,11 @@ export interface WorldHostOptions {
   idleMs: number
   /** A draft shared with this signed-in person (share.v1 `people`): they may join and test it. */
   canViewShared?: (id: string, subject: string) => Promise<boolean>
+  /**
+   * The world's stored share audience (worlds/views.ts createWorldAudiences): a published world its owner narrowed to
+   * Only me or Specific people is joined only by those a draft admits. Left out, a published world is anyone's.
+   */
+  audienceOf?: (world: CreatorWorld) => Promise<'public' | 'link' | 'people' | 'private'>
   now?: () => number
 }
 
@@ -35,14 +40,24 @@ interface Running {
   activeAt: number
 }
 
-/** Who may join a world that is not published: its owner, its team, the people its owner shared it with, and staff. */
-export function mayJoin(world: CreatorWorld, conn: GameConnection, onTeam = false): boolean {
-  if (world.status === 'published') return true
+/**
+ * Who may join a world that is not open to anyone (a draft, or a published world `narrowed` on its Share sheet to Only me
+ * or Specific people): its owner, its team, the people its owner shared it with, and staff. A hidden world is staff's.
+ * Staff is the routes' read gate (worldRoutes.ts isStaff: owners, admins and moderators), so whoever staff may read
+ * (its page, its map) may also join it.
+ */
+export function mayJoin(
+  world: CreatorWorld,
+  conn: GameConnection,
+  onTeam = false,
+  narrowed = false,
+): boolean {
+  if (world.status === 'published' && !narrowed) return true
   const identity = conn.identity
   if (!identity || !('subject' in identity)) return false
   // A draft is its builders': its owner and its team (migration 0015).
-  if (identity.subject === world.ownerSubject || onTeam) return world.status === 'draft'
-  return identity.rank === 'owner' || identity.rank === 'admin'
+  if (identity.subject === world.ownerSubject || onTeam) return world.status !== 'hidden'
+  return identity.rank === 'owner' || identity.rank === 'admin' || identity.rank === 'moderator'
 }
 
 /**
@@ -81,15 +96,18 @@ export class CreatorWorldHost implements DynamicPlaces {
     const world = await this.opts.store.get(id)
     const identity = conn.identity
     const subject = !!identity && 'subject' in identity ? identity.subject : null
-    const onTeam =
+    // Narrowed on its Share sheet while still published; an audience that cannot be read admits nobody new.
+    const narrowed =
       !!world &&
-      world.status === 'draft' &&
-      !!subject &&
-      (await this.opts.store.isMember(id, subject))
+      world.status === 'published' &&
+      !!this.opts.audienceOf &&
+      !['public', 'link'].includes(await this.opts.audienceOf(world).catch(() => 'private' as const))
+    const restricted = !!world && (world.status === 'draft' || narrowed)
+    const onTeam = restricted && !!subject && (await this.opts.store.isMember(id, subject))
     const onList =
-      !!world && world.status === 'draft' && !!subject && !!this.opts.canViewShared &&
+      restricted && !!subject && !!this.opts.canViewShared &&
       (await this.opts.canViewShared(id, subject).catch(() => false))
-    if (!world || !mayJoin(world, conn, onTeam || onList)) return null
+    if (!world || !mayJoin(world, conn, onTeam || onList, narrowed)) return null
     const current = this.running.get(id)
     if (current) {
       current.activeAt = this.now()

@@ -104,6 +104,7 @@ import { createMenuCardHandler } from './net/menuCard.js'
 import { createAssetRoutes } from './worlds/assetRoutes.js'
 import { createWorldPage } from './worlds/worldPage.js'
 import { createWorldSharing } from './worlds/sharing.js'
+import { createWorldAudiences, everyonesWorlds } from './worlds/views.js'
 import { createWorldShareRoutes } from './worlds/shareRoutes.js'
 import { createSteamCatalog } from './steam/steamCatalog.js'
 import { createSteamRoutes } from './steam/steamPage.js'
@@ -811,6 +812,9 @@ async function main(): Promise<void> {
         },
       })
     : null
+  // The stored share audiences, read from the database even when sharing is off (no OV_OAUTH_CLIENT_SECRET): an
+  // owner's Only me holds across such a restart for the page and the views refs (worlds/views.ts).
+  const worldAudiences = createWorldAudiences(db)
 
   // A world's def set: the creator pack, plus its own scripts when they run here (GAMES_CREATOR_SCRIPTS). The client
   // builds the same set from /api/v1/content?world= (its packs carry the same mods), so the digests agree.
@@ -852,6 +856,8 @@ async function main(): Promise<void> {
     log: log.child({ system: 'creator-worlds' }),
     maxRunning: config.creatorWorldsMax,
     idleMs: config.creatorWorldIdleSeconds * 1000,
+    // An owner's Only me holds for joins too, with or without the platform (worlds/views.ts).
+    audienceOf: (world) => worldAudiences.audienceOf(world),
     ...(worldSharing
       ? {
           canViewShared: (id: string, subject: string) =>
@@ -1044,6 +1050,7 @@ async function main(): Promise<void> {
     store: creatorWorlds,
     siteUrl: gamesSiteUrl,
     ...(worldSharing ? { sharing: worldSharing } : {}),
+    audiences: worldAudiences,
     networkAuthUrl: config.networkAuthUrl,
   })
   // GET /steam and /api/steam: Steam's featured lists from OpenVibe.Sources (steam/steamCatalog.ts), synced hourly.
@@ -1091,6 +1098,7 @@ async function main(): Promise<void> {
     indexNow: { siteUrl: gamesSiteUrl, client: gamesIndexNow },
     ...(worldSearch ? { search: worldSearch } : {}),
     ...(worldSharing ? { sharing: worldSharing } : {}),
+    audiences: worldAudiences,
   })
   // The menu's network card (frame.menu-card@1): /.well-known/openvibe-menu.json, the newest published worlds.
   const serveMenuCard = createMenuCardHandler({ store: creatorWorlds })
@@ -1140,6 +1148,7 @@ async function main(): Promise<void> {
       board: async (game, period) => (await playBoards(game, period, 1, '127.0.0.1')).entries.slice(0, 5),
       heroes: () => casualLeaderboard(db, 'vibe-heroes', 5),
       worlds: () => creatorWorlds.listPublished(60, 0),
+      everyone: (worlds) => everyonesWorlds(worlds, worldAudiences),
       steam: () => steamCatalog.lists(),
       // Stage games live on streams (12-10): Live's public streams and Bot's public live tapes.
       liveGames: () =>

@@ -31,6 +31,7 @@ import type { SharedIndexNow } from '../net/indexnow.js'
 import type { NetworkUser } from '../net/networkAuth.js'
 import type { WorldSearchIndex } from './searchIndex.js'
 import type { WorldSharing } from './sharing.js'
+import { everyonesWorlds, worldViewRef, type WorldAudiences } from './views.js'
 
 /**
  * /api/worlds: creator worlds (migration 0010). Anyone reads the published list and plays a published world; a
@@ -85,6 +86,13 @@ export interface WorldRouteOptions {
   indexNow?: { siteUrl: string; client: Pick<SharedIndexNow, 'enabled' | 'pingSoon'> }
   /** The share.v1 row next to each world (worlds/sharing.ts): a draft's Specific-people list, and the one check. */
   sharing?: WorldSharing
+  /**
+   * The stored share audiences (worlds/views.ts createWorldAudiences), read even when sharing is off: a world's views ref
+   * needs its audience to be Everyone, and a published world narrowed to Only me or Specific people is read (its map,
+   * its versions, a remix of it) only by those a draft admits. Left out, `sharing`'s read; with neither (no share rows
+   * at all), no world carries a ref and a published world is anyone's.
+   */
+  audiences?: Pick<WorldAudiences, 'publicIds' | 'audienceOf'>
   /** Whether worlds' scripts run here (GAMES_CREATOR_SCRIPTS); they are kept either way. */
   scriptsRun?: boolean
   now?: () => number
@@ -140,7 +148,8 @@ export function isGamesStaff(user: NetworkUser | null): boolean {
   return user?.rank === 'owner' || user?.rank === 'admin'
 }
 
-function publicView(world: CreatorWorld, online: number) {
+/** `everyone`: the world's share audience is Everyone now (views.ts everyonesWorlds), the gate on its views ref. */
+function publicView(world: CreatorWorld, online: number, everyone: boolean) {
   return {
     id: world.id,
     title: world.title,
@@ -167,12 +176,15 @@ function publicView(world: CreatorWorld, online: number) {
     view: world.view,
     // The published version players get (migration 0024); 0 before the first publication.
     version: world.version,
+    // Its name in OpenVibe.Media's views (views.ts); null while it is not everyone's (a draft, taken down, or narrowed
+    // on its Share sheet while still published), and then it shows none.
+    views_ref: worldViewRef(world, everyone ? 'public' : null),
   }
 }
 
-function ownerView(world: CreatorWorld, online: number) {
+function ownerView(world: CreatorWorld, online: number, everyone: boolean) {
   return {
-    ...publicView(world, online),
+    ...publicView(world, online, everyone),
     status: world.status,
     revision: world.revision,
     created_at: new Date(world.createdAt).toISOString(),
@@ -224,6 +236,16 @@ export function parseJson(text: string): unknown {
 export function createWorldRoutes(opts: WorldRouteOptions) {
   const now = opts.now ?? Date.now
   const online = (id: string): number => opts.host.online().get(id) ?? 0
+  /** Whether this world is everyone's now: published and its share audience Everyone (views.ts). */
+  const audiences = opts.audiences ?? opts.sharing ?? null
+  const everyoneOf = async (world: CreatorWorld): Promise<boolean> =>
+    (await everyonesWorlds([world], audiences)).has(world.id)
+  /** A published world anyone may read: its audience Everyone or Anyone with the link (no share rows: published is). */
+  const openToAnyone = async (world: CreatorWorld): Promise<boolean> => {
+    if (!audiences) return true
+    const audience = await audiences.audienceOf(world).catch(() => 'private' as const)
+    return audience === 'public' || audience === 'link'
+  }
   /** Runs a change with its events in one transaction (or without events when the outbox is off). */
   const withEvents = <T>(
     fn: (enqueue: (event: EventInput) => Promise<void>, t: Tx | null) => Promise<T>,
@@ -267,16 +289,17 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
   }
 
   /**
-   * A world the caller may see: published, theirs, staff, on its team (migration 0015), or a draft the
-   * owner shared with them before publishing (share.v1, `people`). A hidden world stays staff-only.
-   * Anything else is not found.
+   * A world the caller may see: published and open (its share audience Everyone or Anyone with the link), theirs, staff,
+   * on its team (migration 0015), or one the owner shared with them (share.v1, `people`): a draft, or a published world
+   * narrowed on its Share sheet (the sheet leaves the status published). A hidden world stays its owner's and staff's.
+   * Anything else is not found, and an audience that cannot be read admits nobody new.
    */
   const visible = async (id: string, user: NetworkUser | null): Promise<CreatorWorld> => {
     const world = CREATOR_WORLD_ID.test(id) ? await opts.store.get(id) : null
     if (!world) return fail(404, 'world_not_found')
-    if (world.status === 'published' || isStaff(user) || world.ownerSubject === user?.subjectId)
-      return world
-    if (world.status !== 'draft') return fail(404, 'world_not_found')
+    if (isStaff(user) || world.ownerSubject === user?.subjectId) return world
+    if (world.status === 'hidden') return fail(404, 'world_not_found')
+    if (world.status === 'published' && (await openToAnyone(world))) return world
     if (user?.subjectId && (await opts.store.isMember(world.id, user.subjectId))) return world
     if (user?.subjectId && opts.sharing && (await opts.sharing.canView(user, world.id).catch(() => false))) return world
     return fail(404, 'world_not_found')
@@ -310,8 +333,10 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const page = Number(url.searchParams.get('page') ?? '1')
       if (!Number.isSafeInteger(page) || page < 1 || page > 1000) fail(400, 'invalid_query')
       const rows = await opts.store.listPublished(PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
+      const shown = rows.slice(0, PAGE_SIZE)
+      const everyone = await everyonesWorlds(shown, audiences)
       send(res, 200, {
-        worlds: rows.slice(0, PAGE_SIZE).map((w) => publicView(w, online(w.id))),
+        worlds: shown.map((w) => publicView(w, online(w.id), everyone.has(w.id))),
         page,
         more: rows.length > PAGE_SIZE,
       })
@@ -322,10 +347,11 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const user = await signedIn(req)
       const worlds = await opts.store.listByOwner(user.subjectId)
       const team = await opts.store.listByMember(user.subjectId)
+      const everyone = await everyonesWorlds([...worlds, ...team], audiences)
       send(res, 200, {
-        worlds: worlds.map((w) => ownerView(w, online(w.id))),
+        worlds: worlds.map((w) => ownerView(w, online(w.id), everyone.has(w.id))),
         // Worlds on someone else's team: edit and try them; their owner publishes, renames and deletes.
-        team: team.map((w) => ({ ...ownerView(w, online(w.id)), role: 'editor' })),
+        team: team.map((w) => ({ ...ownerView(w, online(w.id), everyone.has(w.id)), role: 'editor' })),
         max: opts.perPerson,
         limits: CREATOR_MAP_LIMITS,
         staff: isStaff(user),
@@ -359,7 +385,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       })
       await opts.sharing?.register(world).catch((err) => opts.log.warn('world share row not registered', { world: world.id, error: String(err?.message ?? err) }))
       opts.log.info('creator world created', { world: world.id })
-      send(res, 201, ownerView(world, 0))
+      send(res, 201, ownerView(world, 0, await everyoneOf(world)))
       return
     }
 
@@ -370,9 +396,15 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
     if (remix && method === 'POST') {
       const user = await signedIn(req)
       if (!(await opts.limits.worldWrite(req, res, `world:${user.subjectId}`))) return
-      const source = await opts.store.get(remix[1] ?? '')
+      // Another's world is remixed only while it is published and the caller may read it (the same gate as its map:
+      // open to anyone, or narrowed to Specific people and they are listed, on its team, or staff): a remix copies its
+      // map. A draft or a hidden world stays its owner's to copy.
+      const source = await visible(remix[1] ?? '', user).catch((err: unknown) => {
+        if (err instanceof RouteError) return null
+        throw err
+      })
       const own = !!source && source.ownerSubject === user.subjectId
-      if (!source || (source.status !== 'published' && !own)) fail(404, 'not_found')
+      if (!source || (!own && source.status !== 'published')) fail(404, 'not_found')
       if ((await opts.store.countByOwner(user.subjectId)) >= opts.perPerson)
         fail(409, 'world_limit', {
           detail: `You can keep ${opts.perPerson} worlds. Delete one to make another.`,
@@ -400,7 +432,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       await opts.sharing?.register(world).catch((err) => opts.log.warn('remix share row not registered', { world: world.id, error: String(err?.message ?? err) }))
       if (!own) await opts.store.countRemix(src.id)
       opts.log.info('creator world remixed', { world: world.id, from: src.id, version })
-      send(res, 201, ownerView(world, 0))
+      send(res, 201, ownerView(world, 0, await everyoneOf(world)))
       return
     }
 
@@ -467,7 +499,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
         opts.log.info('creator world team joined', { world: w.id })
       }
       send(res, 200, {
-        ...ownerView(w, online(w.id)),
+        ...ownerView(w, online(w.id), await everyoneOf(w)),
         role: w.ownerSubject === user.subjectId ? 'owner' : 'editor',
       })
       return
@@ -595,7 +627,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
           now: restored.version,
           scripts: result.scriptsChanged,
         })
-      send(res, 200, ownerView(restored, online(id)), { etag: `"${restored.revision}"` })
+      send(res, 200, ownerView(restored, online(id), await everyoneOf(restored)), { etag: `"${restored.revision}"` })
       return
     }
     if (sub && !isMap) fail(405, 'method_not_allowed')
@@ -645,10 +677,13 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       if (!user && !(await limited('publicRead', req, res, `ip:${opts.address(req)}`))) return
       const world = await visible(id, user)
       const mine = user?.subjectId === world.ownerSubject
+      const everyone = await everyoneOf(world)
       send(
         res,
         200,
-        mine || isStaff(user) ? ownerView(world, online(id)) : publicView(world, online(id)),
+        mine || isStaff(user)
+          ? ownerView(world, online(id), everyone)
+          : publicView(world, online(id), everyone),
       )
       return
     }
@@ -766,7 +801,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
         })
         await opts.host.changed(updated, id)
       }
-      send(res, 200, ownerView(updated as CreatorWorld, online(id)))
+      send(res, 200, ownerView(updated as CreatorWorld, online(id), await everyoneOf(updated as CreatorWorld)))
       return
     }
 

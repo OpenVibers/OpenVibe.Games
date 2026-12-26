@@ -5,6 +5,7 @@ import type { CreatorWorld } from '@openvibe/persistence'
 import type { Logger } from '@openvibe/shared'
 import { escapeHtml } from './notFound.js'
 import { foldBlock, pickBlock } from './shortHome.js'
+import { worldViewRef } from '../worlds/views.js'
 import type { SteamGame } from '../steam/steamCatalog.js'
 
 /**
@@ -30,6 +31,44 @@ const sharedServe = sharedRequire('openvibe-shared/serve') as SharedServe
 
 const CACHE_MS = 60_000
 const FIRST_WAIT_MS = 2_500
+/**
+ * How long a home request waits for the worlds' share audiences (worlds/views.ts) before it is served without any world
+ * card's views ref: a slow or stuck read never holds the page, and never names a world it could not check.
+ */
+export const AUDIENCE_WAIT_MS = 250
+
+/** Which worlds are everyone's, within AUDIENCE_WAIT_MS; a read that fails or is late names none. */
+async function boundedEveryone(
+  src: HomeSources,
+  worlds: CreatorWorld[],
+  log?: Pick<Logger, 'warn'>,
+): Promise<ReadonlySet<string>> {
+  const reader = src.everyone
+  if (!reader) return new Set<string>()
+  const none: ReadonlySet<string> = new Set<string>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<ReadonlySet<string>>((resolve) => {
+    timer = setTimeout(() => {
+      log?.warn('home section unavailable', { section: 'world-audience', error: 'timed out' })
+      resolve(none)
+    }, AUDIENCE_WAIT_MS)
+    timer.unref?.()
+  })
+  const read = Promise.resolve()
+    .then(() => reader.call(src, worlds))
+    .catch((err: unknown) => {
+    log?.warn('home section unavailable', {
+      section: 'world-audience',
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return none
+  })
+  try {
+    return await Promise.race([read, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const ACHIEVEMENTS_SITE = 'https://openvibe.games'
 
 export interface BoardRow {
@@ -76,6 +115,11 @@ export interface HomeData {
   }
   heroes: { rank: number; name: string; stage: number; power: number }[]
   worlds: CreatorWorld[]
+  /**
+   * The ids among `worlds` whose share audience is Everyone now (worlds/views.ts everyonesWorlds): only their cards carry
+   * a views ref. A published world narrowed on its Share sheet is not in it; left out, no card carries one.
+   */
+  everyone?: ReadonlySet<string>
   steam: SteamLists | null
   /** Stage games live on streams now (12-10); left out when no source gives them. */
   liveGames?: LiveGame[]
@@ -88,6 +132,8 @@ export interface HomeSources {
   board(game: 'scraplandia' | 'salvage-rush', period: 'week' | 'all'): Promise<BoardRow[]>
   heroes(): Promise<HomeData['heroes']>
   worlds(): Promise<CreatorWorld[]>
+  /** The ids among these worlds that are everyone's now (worlds/views.ts everyonesWorlds); absent, none is counted. */
+  everyone?(worlds: CreatorWorld[]): Promise<ReadonlySet<string>>
   steam(): Promise<SteamLists>
   /** Stage games running over live streams now (readLiveGames). */
   liveGames?(): Promise<LiveGame[]>
@@ -324,16 +370,21 @@ function achievementsSection(d: HomeData): string {
   })
 }
 
-function worldCard(w: CreatorWorld, now: number): string {
+function worldCard(w: CreatorWorld, now: number, everyone: ReadonlySet<string>): string {
   const meta = [
     `by ${w.ownerName}`,
     w.plays > 0 ? plural(w.plays, 'visit', 'visits') : 'no visits yet',
   ]
-  if (w.publishedAt) meta.push(`published ${ago(w.publishedAt, now)}`)
-  return `<li class="world-card">
+  // When it was published, by the author as on the other sites' cards ("by kim · 2 days ago"): the word went so its views
+  // fit the same line at 390 px.
+  if (w.publishedAt) meta.push(ago(w.publishedAt, now))
+  // Its views (openvibe-shared ov-views.js): only a world that is everyone's (published, audience Everyone) is counted
+  // and shown.
+  const views = worldViewRef(w, everyone.has(w.id) ? 'public' : null)
+  return `<li class="world-card"${views ? ` data-ov-view="${esc(views)}"` : ''}>
   <h3><a href="/worlds/${encodeURIComponent(w.id)}">${esc(w.title)}</a></h3>
   ${w.summary ? `<p>${esc(w.summary)}</p>` : ''}
-  <span class="world-meta">${esc(meta.join(' · '))}</span>
+  <span class="world-meta">${esc(meta.join(' · '))}${views ? ' <span data-ov-view-count></span>' : ''}</span>
 </li>`
 }
 
@@ -345,12 +396,13 @@ function worldsSection(d: HomeData, now: number): string {
     .filter((w) => w.plays > 0 && !shown.has(w.id))
     .sort((a, b) => b.plays - a.plays)
     .slice(0, 6)
+  const everyone = d.everyone ?? new Set<string>()
   return `<section class="home-sec" aria-labelledby="home-worlds">
   <h2 id="home-worlds">Creator worlds</h2>
   <p class="home-lede">Worlds players built in the map editor and published. Each one opens in your browser.</p>
   <h3 class="home-sub">Newest</h3>
-  <ul class="world-grid">${newest.map((w) => worldCard(w, now)).join('')}</ul>
-  ${popular.length ? `<h3 class="home-sub">Most visited</h3><ul class="world-grid">${popular.map((w) => worldCard(w, now)).join('')}</ul>` : ''}
+  <ul class="world-grid">${newest.map((w) => worldCard(w, now, everyone)).join('')}</ul>
+  ${popular.length ? `<h3 class="home-sub">Most visited</h3><ul class="world-grid">${popular.map((w) => worldCard(w, now, everyone)).join('')}</ul>` : ''}
   <p class="home-more"><a class="card-link" href="/worlds">Every creator world</a></p>
 </section>`
 }
@@ -599,7 +651,10 @@ export async function gatherHome(src: HomeSources, log?: Pick<Logger, 'warn'>): 
     soft('steam', src.steam(), null as SteamLists | null),
     src.liveGames ? soft('live-games', src.liveGames(), [] as LiveGame[]) : Promise.resolve([] as LiveGame[]),
   ])
-  return { online, titles, boards: { haulWeek, haulAll, rushWeek, rushAll }, heroes, worlds, steam, liveGames }
+  // Which worlds' cards may carry a views ref: read after the worlds; a failed or late read names none (and never holds
+  // the build, which would hold every rebuild after it).
+  const everyone = await boundedEveryone(src, worlds, log)
+  return { online, titles, boards: { haulWeek, haulAll, rushWeek, rushAll }, heroes, worlds, everyone, steam, liveGames }
 }
 
 const STREAM_SLOT = /^[a-z0-9-]{1,40}$/
@@ -734,7 +789,7 @@ export function createPortalHome(
   opts: { site?: string; playSite?: string; log?: Pick<Logger, 'warn'>; now?: () => number } = {},
 ): () => Promise<HomeParts> {
   const now = opts.now ?? Date.now
-  let cached: { at: number; parts: HomeParts } | null = null
+  let cached: { at: number; data: HomeData; parts: HomeParts } | null = null
   let building: Promise<HomeParts> | null = null
   // A source that is down is said once every ten minutes, not on every rebuild.
   const warned = new Map<string, number>()
@@ -748,9 +803,9 @@ export function createPortalHome(
   }
   const build = (): Promise<HomeParts> => {
     building ??= gatherHome(src, log)
-      .then((d) => {
-        const parts = renderHome(d, now(), opts.site, opts.playSite)
-        cached = { at: now(), parts }
+      .then((data) => {
+        const parts = renderHome(data, now(), opts.site, opts.playSite)
+        cached = { at: now(), data, parts }
         return parts
       })
       .finally(() => {
@@ -758,12 +813,28 @@ export function createPortalHome(
       })
     return building
   }
+  /**
+   * The cached build, with its world cards' views refs checked again first: which worlds are everyone's is read on
+   * every request, so a world its owner set to Only me loses its ref at once, never after the next rebuild (and never
+   * through the old copy served while one runs). A failed read, or one not back within AUDIENCE_WAIT_MS, names none.
+   */
+  const current = async (c: { at: number; data: HomeData; parts: HomeParts }): Promise<HomeParts> => {
+    const before = c.data.everyone ?? new Set<string>()
+    if (!c.data.worlds.length || (!src.everyone && !before.size)) return c.parts
+    const everyone = await boundedEveryone(src, c.data.worlds, log)
+    if (everyone.size === before.size && [...everyone].every((id) => before.has(id))) return c.parts
+    const data = { ...c.data, everyone }
+    const parts = renderHome(data, now(), opts.site, opts.playSite)
+    if (cached === c) cached = { at: c.at, data, parts }
+    return parts
+  }
   return async () => {
-    if (cached && now() - cached.at < CACHE_MS) return cached.parts
+    if (cached && now() - cached.at < CACHE_MS) return await current(cached)
+    const stale = cached
     const next = build()
-    if (cached) {
+    if (stale) {
       next.catch(() => undefined)
-      return cached.parts
+      return await current(stale)
     }
     // Nothing built yet and the sources are slow: the sections that need no data (how it works, the questions).
     const bare = (): HomeParts => renderHome(EMPTY, now(), opts.site, opts.playSite)

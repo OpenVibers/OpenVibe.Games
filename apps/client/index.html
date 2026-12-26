@@ -306,6 +306,18 @@
         color: #0e1512;
         background: linear-gradient(120deg, #2ecc71, #6ee7a0);
       }
+      /* The badge's row also says how often the game was seen (openvibe-shared ov-views.js fills the count). */
+      .game-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        font-size: 13px;
+        color: var(--text-dim);
+      }
+      .game-meta .badge {
+        align-self: center;
+      }
       .game-body h2 {
         font-size: clamp(26px, 3.4vw, 38px);
         font-weight: 900;
@@ -669,6 +681,10 @@
         font-size: 13px;
         color: var(--text-faint);
       }
+      /* A world's views close its meta line; the dot only once the number is there. */
+      .world-meta [data-ov-view-count]:not(:empty)::before {
+        content: '·';
+      }
       .steam-col h3 {
         font-size: 17px;
         font-weight: 850;
@@ -960,7 +976,7 @@
     </section>
     <section class="games" aria-label="Games" data-ovk-scroll data-ovk-scroll-bar="off">
       <!-- ── Featured: Scraplandia ── -->
-      <div class="game-card featured">
+      <div class="game-card featured" data-ov-view="games:game:scraplandia">
         <div
           class="shot"
           role="img"
@@ -1061,7 +1077,7 @@
           </svg>
         </div>
         <div class="game-body">
-          <span class="badge live">● Live now</span>
+          <div class="game-meta"><span class="badge live">● Live now</span><span data-ov-view-count></span></div>
           <h3 class="game-name">Scraplandia</h3>
           <p>
             Scrappy multiplayer survival-building in and around <b>Scrap City</b>. Physgun anything,
@@ -1082,7 +1098,7 @@
           </div>
         </div>
       </div>
-      <div class="game-card wide">
+      <div class="game-card wide" data-ov-view="games:game:salvage-rush">
         <div
           class="shot"
           role="img"
@@ -1167,7 +1183,7 @@
           </svg>
         </div>
         <div class="game-body">
-          <span class="badge live">● Live now</span>
+          <div class="game-meta"><span class="badge live">● Live now</span><span data-ov-view-count></span></div>
           <h3>Salvage Rush</h3>
           <p>
             Collect scrap around a compact arena in timed on-foot rounds. The server scores each
@@ -1183,7 +1199,7 @@
           </div>
         </div>
       </div>
-      <div class="game-card wide">
+      <div class="game-card wide" data-ov-view="games:game:vibe-heroes">
         <div
           class="shot"
           role="img"
@@ -1200,7 +1216,7 @@
           />
         </div>
         <div class="game-body">
-          <span class="badge live">● New</span>
+          <div class="game-meta"><span class="badge live">● New</span><span data-ov-view-count></span></div>
           <h3>Vibe Heroes</h3>
           <p>
             An idle hero collector made for your phone. Your team battles on its own: fuse heroes

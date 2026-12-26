@@ -32,6 +32,8 @@ interface World {
   role?: 'owner' | 'editor'
   /** '3d' (first person) or 'top' (seen from above, a 2D view; migration 0017). */
   view?: '3d' | 'top'
+  /** Its name in OpenVibe.Media's views (`games:world:<id>`), null while it is not everyone's (a draft). */
+  views_ref?: string | null
 }
 
 interface Mine {
@@ -131,12 +133,35 @@ function titleOf(world: World): HTMLElement {
 const count = (n: number, one: string, many: string): string =>
   `${n.toLocaleString()} ${n === 1 ? one : many}`
 
-function stats(world: World): string {
+function statsText(world: World): string {
   const parts = [count(world.plays, 'visit', 'visits')]
   if (world.online > 0) parts.unshift(`${world.online} playing now`)
   if (world.remixes) parts.push(count(world.remixes, 'remix', 'remixes'))
   if (world.view === 'top') parts.push('top-down')
   return parts.join(' · ')
+}
+
+/** A published world's ref, as the server names it; anything else (a draft, an old reply) has none. */
+const viewRef = (world: World): string | null =>
+  (world.status ?? 'published') === 'published' &&
+  typeof world.views_ref === 'string' &&
+  world.views_ref === `games:world:${world.id}`
+    ? world.views_ref
+    : null
+
+/**
+ * The stats line, and after it the world's views for a published world (openvibe-shared ov-views.js fills the count).
+ * `own` names the item on the count itself, so your own list shows the number without counting your looks as views.
+ */
+function stats(world: World, own = false): HTMLElement {
+  const line = el('p', { className: 'stats', text: statsText(world) })
+  const ref = viewRef(world)
+  if (ref) {
+    const views = el('span')
+    views.setAttribute('data-ov-view-count', own ? ref : '')
+    line.append(' ', views)
+  }
+  return line
 }
 
 /** "Remix of <title> (version N) by <owner>", the credit a remix carries (null for an original). */
@@ -171,6 +196,7 @@ async function remixWorld(id: string, b?: HTMLButtonElement): Promise<void> {
 }
 
 function publishedCard(world: World, staff: boolean): HTMLElement {
+  const ref = viewRef(world)
   const card = el(
     'article',
     { className: 'card' },
@@ -178,8 +204,9 @@ function publishedCard(world: World, staff: boolean): HTMLElement {
     el('p', { className: 'by', text: `by ${world.owner}` }),
     credit(world),
     world.summary ? el('p', { className: 'summary', text: world.summary }) : null,
-    el('p', { className: 'stats', text: stats(world) }),
+    stats(world),
   )
+  if (ref) card.setAttribute('data-ov-view', ref)
   const actions = el('div', { className: 'actions' }, link('▶ Play', world.play_url, true))
   // Anyone signed in may copy a published world into a world of their own; signed out, the link signs in first.
   if (token()) actions.append(button('Remix', (b) => void remixWorld(world.id, b)))
@@ -209,7 +236,7 @@ function mineCard(world: World): HTMLElement {
     titleOf(world),
     credit(world),
     world.summary ? el('p', { className: 'summary', text: world.summary }) : null,
-    el('p', { className: 'stats', text: stats(world) }),
+    stats(world, true),
   )
   const actions = el('div', { className: 'actions' })
   if (world.edit_url) actions.append(link('Edit', world.edit_url, true))
@@ -421,7 +448,7 @@ function teamCard(world: World): HTMLElement {
     el('span', { className: 'badge team', text: 'Team' }),
     titleOf(world),
     el('p', { className: 'by', text: `by ${world.owner}` }),
-    el('p', { className: 'stats', text: stats(world) }),
+    stats(world, true),
   )
   const actions = el('div', { className: 'actions' })
   if (world.edit_url) actions.append(link('Edit', world.edit_url, true))
