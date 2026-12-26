@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -92,6 +92,10 @@ beforeAll(async () => {
     join(dist, 'play.html'),
     '<!doctype html><html><head><title>game page</title></head><body><h1>game page</h1></body></html>',
   )
+  writeFileSync(
+    join(dist, 'casual.html'),
+    readFileSync(fileURLToPath(new URL('../../../client/casual.html', import.meta.url)), 'utf8'),
+  )
   writeFileSync(join(dist, 'editor.html'), '<!doctype html><title>editor page</title>')
   writeFileSync(join(dist, 'achievements.html'), '<!doctype html><title>achievements page</title>')
   writeFileSync(join(dist, 'leaderboards.html'), '<!doctype html><title>leaderboards page</title>')
@@ -143,6 +147,49 @@ afterAll(() => {
   server.close()
   bare.close()
   rmSync(dir, { recursive: true, force: true })
+})
+
+describe('opening a game counts as one view of that game', () => {
+  const portal = readFileSync(
+    fileURLToPath(new URL('../../../client/index.html', import.meta.url)),
+    'utf8',
+  )
+  const gameCards = [...portal.matchAll(/data-ov-view="(games:game:[^"]+)"/g)].map((m) => m[1])
+  const opens = (html: string) =>
+    [...html.matchAll(/<[a-z]+[^<>]*>/gi)].flatMap(([tag]) =>
+      [...tag.matchAll(/\sdata-ov-view-open="([^"]+)"/gi)].map((m) => m[1]),
+    )
+
+  it.each([
+    [APEX, '/play', 'scraplandia'],
+    [PLAY, '/', 'scraplandia'],
+    [APEX, '/play?game=salvage-rush', 'salvage-rush'],
+    [PLAY, '/?game=salvage-rush', 'salvage-rush'],
+    [APEX, '/play/vibe-heroes', 'vibe-heroes'],
+  ])('%s%s opens exactly its game card', async (host, path, game) => {
+    const r = await send(path, { host })
+    expect(r.status).toBe(200)
+    const ref = 'games:game:' + game
+    expect(gameCards).toContain(ref)
+    expect(opens(r.body)).toEqual([ref])
+  })
+
+  it.each<[string, string, number]>([
+    [APEX, '/', 200],
+    [APEX, '/surf/surf_lagoon', 200],
+    [APEX, '/surf/embed?map=surf_lagoon', 200],
+    [APEX, '/play?map=surf_lagoon', 200],
+    [APEX, '/play?game=surf-lagoon', 301],
+    [APEX, '/embed', 404],
+    [APEX, '/play?world=wpublic0001', 200],
+    [PLAY, '/?world=wpublic0001', 200],
+    [APEX, '/play/vibe-heroes?world=wpublic0001', 200],
+    [APEX, '/play?embed=1', 200],
+  ])('%s%s does not open a game', async (host, path, status) => {
+    const r = await send(path, { host })
+    expect(r.status).toBe(status)
+    expect(opens(r.body)).toEqual([])
+  })
 })
 
 describe('real routes on the apex', () => {

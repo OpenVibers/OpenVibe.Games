@@ -36,6 +36,7 @@ import { resolveClientAddress } from './clientAddress.js'
 import { sendNotFound, type NotFoundLink } from './notFound.js'
 import { versionSharedRefs } from './sharedAssets.js'
 import { withLookBoot } from './lookBoot.js'
+import { gameViewHtml, playGameOf } from './gameViews.js'
 import { discoveryHandler, gamesFeedHead, homeJsonLdTags, jsonLdTagsOf, type FeedWorld } from './discovery.js'
 import {
   addAgentHead,
@@ -992,7 +993,8 @@ export function createHttpServer(
       })
       return
     }
-    const surfRoute = surfPageRoute(url, new URL(req.url ?? '/', 'http://games.local').searchParams)
+    const playQuery = new URL(req.url ?? '/', 'http://games.local').searchParams
+    const surfRoute = surfPageRoute(url, playQuery)
     if (surfRoute?.redirect) {
       res.writeHead(301, { location: surfRoute.redirect, 'cache-control': 'no-store' })
       res.end()
@@ -1025,7 +1027,7 @@ export function createHttpServer(
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-cache',
       })
-      res.end(withLookBoot(casualPageHtml(page, casualId)))
+      res.end(withLookBoot(gameViewHtml(casualPageHtml(page, casualId), casualId, playQuery)))
       return
     }
     if (url === '/casual.html') {
@@ -1128,7 +1130,10 @@ export function createHttpServer(
       const page = readPageFile(filePath)
       if (page) {
         const canonical = canonicalOf(page) ?? `${DEFAULT_PORTAL_URL.replace(/\/+$/, '')}/`
-        const body = addFeedHead(addAgentHead(page, canonical))
+        // The client also accepts a surf map in ?map=, even on the built-in play URL.
+        const isSurf = Boolean(surfRoute?.page || surfMap(playQuery.get('map') ?? ''))
+        const gameId = playGameOf(url, playHost, playQuery, isSurf)
+        const body = addFeedHead(addAgentHead(gameViewHtml(page, gameId, playQuery), canonical))
         sendPage(req, res, body, {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-cache',
