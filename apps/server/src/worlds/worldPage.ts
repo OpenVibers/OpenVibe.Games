@@ -5,6 +5,8 @@ import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
 import { escapeHtml, sendNotFound, type NotFoundLink } from '../net/notFound.js'
 import { withLookBoot } from '../net/lookBoot.js'
 import type { WorldSharing } from './sharing.js'
+import { worldViewRef } from './views.js'
+import { versionSharedRefs } from '../net/sharedAssets.js'
 
 /**
  * GET /worlds/<id>: a creator world's own page inside the OpenVibe Frame (openvibe-shared/shell), the page
@@ -36,6 +38,7 @@ const STYLE = `<style>
 .world .eyebrow{margin:0 0 6px;font-size:12px;font-weight:800;letter-spacing:.14em;color:var(--secondary,#22d3ee)}
 .world h1{margin:0 0 6px;font-size:clamp(28px,5vw,40px);font-weight:900;overflow-wrap:anywhere}
 .world .by,.world .stats{margin:0 0 10px;color:var(--text-dim,#96a7c2)}
+.world .stats [data-ov-view-count]:not(:empty)::before{content:'·'}
 .world .summary{margin:14px 0;font-size:18px;overflow-wrap:anywhere}
 .world .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
 .world .play{display:inline-flex;align-items:center;min-height:44px;padding:10px 26px;border-radius:12px;background:var(--accent-strong,#2563eb);color:var(--on-accent-strong,#fff);font-weight:800;text-decoration:none}
@@ -53,6 +56,11 @@ export function worldPageHtml(world: CreatorWorld, siteUrl: string, shell: Shell
       ? ` · ${world.remixes.toLocaleString('en-US')} ${world.remixes === 1 ? 'remix' : 'remixes'}`
       : ''
   }${world.version ? ` · version ${world.version}` : ''}`
+  // Its views (openvibe-shared ov-views.js): only a published world's page counts as opened and shows the number.
+  const views = draft ? null : worldViewRef(world)
+  const viewsHead = views
+    ? `\n${versionSharedRefs('<script src="/shared/ov-views.js" defer></script>')}\n<script src="/views-open.js" defer></script>`
+    : ''
   const links = [
     { label: 'Creator worlds', href: '/worlds' },
     { label: 'Play Scraplandia', href: '/play' },
@@ -67,7 +75,7 @@ export function worldPageHtml(world: CreatorWorld, siteUrl: string, shell: Shell
     canonical: url,
     // A draft is not in Search, the sitemap or the public list; only the people on its list may read it.
     robots: draft ? 'noindex, nofollow' : 'index, follow',
-    head: `<link rel="icon" type="image/svg+xml" href="/favicon.svg" />\n<link rel="stylesheet" href="/shared/kit.css">\n${STYLE}`,
+    head: `<link rel="icon" type="image/svg+xml" href="/favicon.svg" />\n<link rel="stylesheet" href="/shared/kit.css">\n${STYLE}${viewsHead}`,
     navbar: {
       service: 'games',
       apiBase: NETWORK_URL,
@@ -84,13 +92,13 @@ export function worldPageHtml(world: CreatorWorld, siteUrl: string, shell: Shell
     home: '/',
     navLinks: links,
     body: `<div id="navbar-mount"></div>
-<main id="main" class="world">
+<main id="main" class="world"${views ? ` data-ov-view-open="${escapeHtml(views)}"` : ''}>
   <p class="eyebrow">CREATOR WORLD</p>
   <h1>${escapeHtml(world.title)}</h1>
   <p class="by">by ${escapeHtml(world.ownerName)}</p>
   ${world.remixedFrom ? `<p class="by">Remix of <a href="/worlds/${escapeHtml(world.remixedFrom.id)}">${escapeHtml(world.remixedFrom.title)}</a>${world.remixedFrom.version ? ` (version ${world.remixedFrom.version})` : ''} by ${escapeHtml(world.remixedFrom.owner)}</p>` : ''}
   ${world.summary ? `<p class="summary">${escapeHtml(world.summary)}</p>` : ''}
-  <p class="stats">${escapeHtml(visits)}</p>
+  <p class="stats">${escapeHtml(visits)}${views ? ` <span data-ov-view-count="${escapeHtml(views)}"></span>` : ''}</p>
   <div class="row">
     <a class="play" href="/play?world=${world.id}">▶ Join this world</a>
     ${kitLib.share({ title: world.title, url, text: description, kind: 'world', id: world.id })}

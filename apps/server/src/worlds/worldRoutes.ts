@@ -31,6 +31,7 @@ import type { SharedIndexNow } from '../net/indexnow.js'
 import type { NetworkUser } from '../net/networkAuth.js'
 import type { WorldSearchIndex } from './searchIndex.js'
 import type { WorldSharing } from './sharing.js'
+import { worldViewRef } from './views.js'
 
 /**
  * /api/worlds: creator worlds (migration 0010). Anyone reads the published list and plays a published world; a
@@ -167,6 +168,8 @@ function publicView(world: CreatorWorld, online: number) {
     view: world.view,
     // The published version players get (migration 0024); 0 before the first publication.
     version: world.version,
+    // Its name in OpenVibe.Media's views (views.ts); null while it is not everyone's, and then it shows none.
+    views_ref: worldViewRef(world),
   }
 }
 

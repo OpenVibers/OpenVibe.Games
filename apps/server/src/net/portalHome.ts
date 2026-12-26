@@ -5,6 +5,7 @@ import type { CreatorWorld } from '@openvibe/persistence'
 import type { Logger } from '@openvibe/shared'
 import { escapeHtml } from './notFound.js'
 import { foldBlock, pickBlock } from './shortHome.js'
+import { worldViewRef } from '../worlds/views.js'
 import type { SteamGame } from '../steam/steamCatalog.js'
 
 /**
@@ -329,11 +330,15 @@ function worldCard(w: CreatorWorld, now: number): string {
     `by ${w.ownerName}`,
     w.plays > 0 ? plural(w.plays, 'visit', 'visits') : 'no visits yet',
   ]
-  if (w.publishedAt) meta.push(`published ${ago(w.publishedAt, now)}`)
-  return `<li class="world-card">
+  // When it was published, by the author as on the other sites' cards ("by kim · 2 days ago"): the word went so its views
+  // fit the same line at 390 px.
+  if (w.publishedAt) meta.push(ago(w.publishedAt, now))
+  // Its views (openvibe-shared ov-views.js): only a published world is everyone's to count and to show.
+  const views = worldViewRef(w)
+  return `<li class="world-card"${views ? ` data-ov-view="${esc(views)}"` : ''}>
   <h3><a href="/worlds/${encodeURIComponent(w.id)}">${esc(w.title)}</a></h3>
   ${w.summary ? `<p>${esc(w.summary)}</p>` : ''}
-  <span class="world-meta">${esc(meta.join(' · '))}</span>
+  <span class="world-meta">${esc(meta.join(' · '))}${views ? ' <span data-ov-view-count></span>' : ''}</span>
 </li>`
 }
 

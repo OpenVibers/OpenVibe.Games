@@ -161,6 +161,22 @@ describe('/api/worlds', () => {
     expect(calls.indexNow).toHaveLength(2)
   })
 
+  it("names a world's views ref only while it is published, in the list and in the owner's own", async () => {
+    const { call } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    const own = async () => (await call('GET', '/api/worlds/mine', 'kim')).body.worlds?.[0]?.views_ref
+    expect(await own()).toBeNull()
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    expect((await call('GET', '/api/worlds')).body.worlds?.[0]?.views_ref).toBe(`games:world:${id}`)
+    expect((await call('GET', `/api/worlds/${id}`)).body.views_ref).toBe(`games:world:${id}`)
+    expect(await own()).toBe(`games:world:${id}`)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })).status).toBe(200)
+    expect(await own()).toBeNull()
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'staff', { status: 'hidden' })).status).toBe(200)
+    expect(await own()).toBeNull()
+  })
+
   it('cleans titles: trimmed, control characters out, length capped', () => {
     expect(cleanText('  Moon\u0007  base ', 60)).toBe('Moon base')
     expect(cleanText('x'.repeat(61), 60)).toBeNull()
