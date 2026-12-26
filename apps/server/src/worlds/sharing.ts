@@ -47,6 +47,8 @@ export interface WorldSharing {
   canEdit(user: NetworkUser | null, id: string): Promise<boolean>
   /** The world's audience: its share row, else published → public and draft/hidden → private. */
   audienceOf(world: CreatorWorld | null): Promise<'public' | 'link' | 'people' | 'private'>
+  /** The ids among these worlds whose audience is Everyone (audienceOf for each, in one read). */
+  publicIds(worlds: readonly Pick<CreatorWorld, 'id' | 'status'>[]): Promise<Set<string>>
   /** Register a world that has no share row yet (a legacy world, or one created before its sheet opened). */
   ensure(id: string): Promise<void>
   /** A new world starts Only me; publishing through the owner's PATCH widens it to the status's audience. */
@@ -94,6 +96,24 @@ export function createWorldSharing(opts: WorldSharingOptions): WorldSharing {
     return world.status === 'published' ? 'public' : 'private'
   }
 
+  async function publicIds(worlds: readonly Pick<CreatorWorld, 'id' | 'status'>[]): Promise<Set<string>> {
+    if (!worlds.length) return new Set()
+    const rows = await db.many<{ resource_id: string; audience: string }>(
+      'SELECT resource_id, audience FROM shares WHERE service = $1 AND kind = $2 AND resource_id = ANY($3::text[])',
+      [SERVICE, KIND, worlds.map((w) => String(w.id))],
+    )
+    const row = new Map(rows.map((r) => [String(r.resource_id), r.audience]))
+    const out = new Set<string>()
+    for (const world of worlds) {
+      const audience = row.get(String(world.id))
+      const effective = audience !== undefined && audiences.includes(audience)
+        ? audience
+        : world.status === 'published' ? 'public' : 'private'
+      if (effective === 'public') out.add(world.id)
+    }
+    return out
+  }
+
   async function ensure(id: string): Promise<void> {
     if (await shareOf(id)) return
     const world = await store.get(id)
@@ -133,6 +153,7 @@ export function createWorldSharing(opts: WorldSharingOptions): WorldSharing {
     canView: async (user, id) => await shares.canView(viewer(user), refOf(id)),
     canEdit: async (user, id) => await shares.canEdit(viewer(user), refOf(id)),
     audienceOf,
+    publicIds,
     ensure,
     register,
     syncFromStatus,

@@ -104,6 +104,7 @@ import { createMenuCardHandler } from './net/menuCard.js'
 import { createAssetRoutes } from './worlds/assetRoutes.js'
 import { createWorldPage } from './worlds/worldPage.js'
 import { createWorldSharing } from './worlds/sharing.js'
+import { everyonesWorlds } from './worlds/views.js'
 import { createWorldShareRoutes } from './worlds/shareRoutes.js'
 import { createSteamCatalog } from './steam/steamCatalog.js'
 import { createSteamRoutes } from './steam/steamPage.js'
@@ -1140,6 +1141,7 @@ async function main(): Promise<void> {
       board: async (game, period) => (await playBoards(game, period, 1, '127.0.0.1')).entries.slice(0, 5),
       heroes: () => casualLeaderboard(db, 'vibe-heroes', 5),
       worlds: () => creatorWorlds.listPublished(60, 0),
+      everyone: (worlds) => everyonesWorlds(worlds, worldSharing),
       steam: () => steamCatalog.lists(),
       // Stage games live on streams (12-10): Live's public streams and Bot's public live tapes.
       liveGames: () =>

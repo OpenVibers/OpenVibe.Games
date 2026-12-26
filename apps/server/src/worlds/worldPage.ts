@@ -5,7 +5,7 @@ import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
 import { escapeHtml, sendNotFound, type NotFoundLink } from '../net/notFound.js'
 import { withLookBoot } from '../net/lookBoot.js'
 import type { WorldSharing } from './sharing.js'
-import { worldViewRef } from './views.js'
+import { everyonesWorlds, worldViewRef, type WorldAudience } from './views.js'
 import { versionSharedRefs } from '../net/sharedAssets.js'
 
 /**
@@ -38,7 +38,6 @@ const STYLE = `<style>
 .world .eyebrow{margin:0 0 6px;font-size:12px;font-weight:800;letter-spacing:.14em;color:var(--secondary,#22d3ee)}
 .world h1{margin:0 0 6px;font-size:clamp(28px,5vw,40px);font-weight:900;overflow-wrap:anywhere}
 .world .by,.world .stats{margin:0 0 10px;color:var(--text-dim,#96a7c2)}
-.world .stats [data-ov-view-count]:not(:empty)::before{content:'·'}
 .world .summary{margin:14px 0;font-size:18px;overflow-wrap:anywhere}
 .world .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
 .world .play{display:inline-flex;align-items:center;min-height:44px;padding:10px 26px;border-radius:12px;background:var(--accent-strong,#2563eb);color:var(--on-accent-strong,#fff);font-weight:800;text-decoration:none}
@@ -46,7 +45,17 @@ const STYLE = `<style>
 .world .note{margin-top:22px;font-size:14px;color:var(--text-faint,#7386a3)}
 </style>`
 
-export function worldPageHtml(world: CreatorWorld, siteUrl: string, shell: Shell, kitLib: Kit = kit(), { draft = false }: { draft?: boolean } = {}): string {
+/**
+ * `audience`: the world's share audience now (sharing.ts audienceOf). Its views are counted and shown only while it is
+ * Everyone; left out, the page carries no ref, no count and no open.
+ */
+export function worldPageHtml(
+  world: CreatorWorld,
+  siteUrl: string,
+  shell: Shell,
+  kitLib: Kit = kit(),
+  { draft = false, audience = null }: { draft?: boolean; audience?: WorldAudience | null } = {},
+): string {
   const url = `${siteUrl}/worlds/${world.id}`
   const description =
     world.summary ||
@@ -56,10 +65,12 @@ export function worldPageHtml(world: CreatorWorld, siteUrl: string, shell: Shell
       ? ` · ${world.remixes.toLocaleString('en-US')} ${world.remixes === 1 ? 'remix' : 'remixes'}`
       : ''
   }${world.version ? ` · version ${world.version}` : ''}`
-  // Its views (openvibe-shared ov-views.js): only a published world's page counts as opened and shows the number.
-  const views = draft ? null : worldViewRef(world)
+  // Its views (openvibe-shared ov-views.js): only the page of a world that is everyone's (published, audience Everyone)
+  // counts as opened and shows the number; one its owner narrowed on the Share sheet tells Media nothing.
+  const views = draft ? null : worldViewRef(world, audience)
+  // The count's separator rides with the script, so a page without views names none of it.
   const viewsHead = views
-    ? `\n${versionSharedRefs('<script src="/shared/ov-views.js" defer></script>')}\n<script src="/views-open.js" defer></script>`
+    ? `\n<style>.world .stats [data-ov-view-count]:not(:empty)::before{content:'·'}</style>\n${versionSharedRefs('<script src="/shared/ov-views.js" defer></script>')}\n<script src="/views-open.js" defer></script>`
     : ''
   const links = [
     { label: 'Creator worlds', href: '/worlds' },
@@ -139,7 +150,13 @@ export function createWorldPage(opts: {
         sendNotFound(req, res, path, LINKS)
         return
       }
-      const body = withLookBoot(worldPageHtml(world, siteUrl, shell, kit(), { draft: world.status !== 'published' }))
+      const everyone = world.status === 'published' && (await everyonesWorlds([world], opts.sharing)).has(world.id)
+      const body = withLookBoot(
+        worldPageHtml(world, siteUrl, shell, kit(), {
+          draft: world.status !== 'published',
+          audience: everyone ? 'public' : null,
+        }),
+      )
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': world.status === 'published' ? 'public, max-age=60' : 'no-store',

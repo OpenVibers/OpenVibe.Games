@@ -77,6 +77,11 @@ export interface HomeData {
   }
   heroes: { rank: number; name: string; stage: number; power: number }[]
   worlds: CreatorWorld[]
+  /**
+   * The ids among `worlds` whose share audience is Everyone now (worlds/views.ts everyonesWorlds): only their cards carry
+   * a views ref. A published world narrowed on its Share sheet is not in it; left out, no card carries one.
+   */
+  everyone?: ReadonlySet<string>
   steam: SteamLists | null
   /** Stage games live on streams now (12-10); left out when no source gives them. */
   liveGames?: LiveGame[]
@@ -89,6 +94,8 @@ export interface HomeSources {
   board(game: 'scraplandia' | 'salvage-rush', period: 'week' | 'all'): Promise<BoardRow[]>
   heroes(): Promise<HomeData['heroes']>
   worlds(): Promise<CreatorWorld[]>
+  /** The ids among these worlds that are everyone's now (worlds/views.ts everyonesWorlds); absent, none is counted. */
+  everyone?(worlds: CreatorWorld[]): Promise<ReadonlySet<string>>
   steam(): Promise<SteamLists>
   /** Stage games running over live streams now (readLiveGames). */
   liveGames?(): Promise<LiveGame[]>
@@ -325,7 +332,7 @@ function achievementsSection(d: HomeData): string {
   })
 }
 
-function worldCard(w: CreatorWorld, now: number): string {
+function worldCard(w: CreatorWorld, now: number, everyone: ReadonlySet<string>): string {
   const meta = [
     `by ${w.ownerName}`,
     w.plays > 0 ? plural(w.plays, 'visit', 'visits') : 'no visits yet',
@@ -333,8 +340,9 @@ function worldCard(w: CreatorWorld, now: number): string {
   // When it was published, by the author as on the other sites' cards ("by kim · 2 days ago"): the word went so its views
   // fit the same line at 390 px.
   if (w.publishedAt) meta.push(ago(w.publishedAt, now))
-  // Its views (openvibe-shared ov-views.js): only a published world is everyone's to count and to show.
-  const views = worldViewRef(w)
+  // Its views (openvibe-shared ov-views.js): only a world that is everyone's (published, audience Everyone) is counted
+  // and shown.
+  const views = worldViewRef(w, everyone.has(w.id) ? 'public' : null)
   return `<li class="world-card"${views ? ` data-ov-view="${esc(views)}"` : ''}>
   <h3><a href="/worlds/${encodeURIComponent(w.id)}">${esc(w.title)}</a></h3>
   ${w.summary ? `<p>${esc(w.summary)}</p>` : ''}
@@ -350,12 +358,13 @@ function worldsSection(d: HomeData, now: number): string {
     .filter((w) => w.plays > 0 && !shown.has(w.id))
     .sort((a, b) => b.plays - a.plays)
     .slice(0, 6)
+  const everyone = d.everyone ?? new Set<string>()
   return `<section class="home-sec" aria-labelledby="home-worlds">
   <h2 id="home-worlds">Creator worlds</h2>
   <p class="home-lede">Worlds players built in the map editor and published. Each one opens in your browser.</p>
   <h3 class="home-sub">Newest</h3>
-  <ul class="world-grid">${newest.map((w) => worldCard(w, now)).join('')}</ul>
-  ${popular.length ? `<h3 class="home-sub">Most visited</h3><ul class="world-grid">${popular.map((w) => worldCard(w, now)).join('')}</ul>` : ''}
+  <ul class="world-grid">${newest.map((w) => worldCard(w, now, everyone)).join('')}</ul>
+  ${popular.length ? `<h3 class="home-sub">Most visited</h3><ul class="world-grid">${popular.map((w) => worldCard(w, now, everyone)).join('')}</ul>` : ''}
   <p class="home-more"><a class="card-link" href="/worlds">Every creator world</a></p>
 </section>`
 }
@@ -604,7 +613,11 @@ export async function gatherHome(src: HomeSources, log?: Pick<Logger, 'warn'>): 
     soft('steam', src.steam(), null as SteamLists | null),
     src.liveGames ? soft('live-games', src.liveGames(), [] as LiveGame[]) : Promise.resolve([] as LiveGame[]),
   ])
-  return { online, titles, boards: { haulWeek, haulAll, rushWeek, rushAll }, heroes, worlds, steam, liveGames }
+  // Which worlds' cards may carry a views ref: read after the worlds, and a failed read names none.
+  const everyone = src.everyone
+    ? await soft('world-audience', src.everyone(worlds), new Set<string>() as ReadonlySet<string>)
+    : new Set<string>()
+  return { online, titles, boards: { haulWeek, haulAll, rushWeek, rushAll }, heroes, worlds, everyone, steam, liveGames }
 }
 
 const STREAM_SLOT = /^[a-z0-9-]{1,40}$/

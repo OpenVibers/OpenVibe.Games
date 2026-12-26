@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createGamesActorLimits } from '../net/actorLimits.js'
 import type { NetworkUser } from '../net/networkAuth.js'
 import { cleanText, createWorldRoutes, parseIfMatch } from './worldRoutes.js'
+import { createWorldSharing } from './sharing.js'
 
 const { validate } = createRequire(import.meta.url)('openvibe-contracts') as {
   validate(id: string, v: unknown): { valid: boolean; errors?: unknown }
@@ -31,9 +32,15 @@ afterEach(async () => {
   server = null
 })
 
-async function setup(perPerson = 2, sharing?: unknown) {
+type TestDb = Awaited<ReturnType<typeof openTestDb>>
+type TestStore = ReturnType<typeof createCreatorWorldStore>
+
+/** `sharing`: a fake, or one built on the test's own database and store (worlds/sharing.ts). */
+async function setup(perPerson = 2, sharingOf?: unknown) {
   const db = await openTestDb()
   const store = createCreatorWorldStore(db)
+  const sharing: unknown =
+    typeof sharingOf === 'function' ? (sharingOf as (d: TestDb, s: TestStore) => unknown)(db, store) : sharingOf
   const calls = {
     applied: [] as string[],
     changed: [] as (string | null)[],
@@ -175,6 +182,44 @@ describe('/api/worlds', () => {
     expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
     expect((await call('PATCH', `/api/worlds/${id}`, 'staff', { status: 'hidden' })).status).toBe(200)
     expect(await own()).toBeNull()
+  })
+
+  it('names no views ref for a published world its owner set to Only me on the Share sheet', async () => {
+    let sharing: ReturnType<typeof createWorldSharing> | null = null
+    const { call, store } = await setup(2, (db: TestDb, s: TestStore) => {
+      sharing = createWorldSharing({
+        db,
+        store: s,
+        log: createConsoleLogger({ app: 'world-routes-test' }, 'error'),
+        network: {
+          async json(input) {
+            if (input.path === '/internal/identity/resolve-batch') return { results: {} }
+            return {}
+          },
+        },
+        events: { async publish() {} },
+        notify: async () => {},
+      })
+      return sharing
+    })
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    const ref = `games:world:${id}`
+    const refs = async () => ({
+      list: (await call('GET', '/api/worlds')).body.worlds?.[0]?.views_ref,
+      guest: (await call('GET', `/api/worlds/${id}`)).body.views_ref,
+      own: (await call('GET', '/api/worlds/mine', 'kim')).body.worlds?.[0]?.views_ref,
+    })
+    expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
+    // The sheet narrows the audience and leaves the status: it stays published, and is nobody's to count.
+    const owner = sharing!.viewer(USERS.kim ?? null)
+    if (!owner) throw new Error('no owner viewer')
+    await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'private' })
+    expect((await store.get(id))?.status).toBe('published')
+    expect(await refs()).toEqual({ list: null, guest: null, own: null })
+    // Everyone again: counted again.
+    await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'public' })
+    expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
   })
 
   it('cleans titles: trimmed, control characters out, length capped', () => {

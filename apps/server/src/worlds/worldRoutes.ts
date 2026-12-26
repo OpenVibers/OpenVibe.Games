@@ -31,7 +31,7 @@ import type { SharedIndexNow } from '../net/indexnow.js'
 import type { NetworkUser } from '../net/networkAuth.js'
 import type { WorldSearchIndex } from './searchIndex.js'
 import type { WorldSharing } from './sharing.js'
-import { worldViewRef } from './views.js'
+import { everyonesWorlds, worldViewRef } from './views.js'
 
 /**
  * /api/worlds: creator worlds (migration 0010). Anyone reads the published list and plays a published world; a
@@ -141,7 +141,8 @@ export function isGamesStaff(user: NetworkUser | null): boolean {
   return user?.rank === 'owner' || user?.rank === 'admin'
 }
 
-function publicView(world: CreatorWorld, online: number) {
+/** `everyone`: the world's share audience is Everyone now (views.ts everyonesWorlds), the gate on its views ref. */
+function publicView(world: CreatorWorld, online: number, everyone: boolean) {
   return {
     id: world.id,
     title: world.title,
@@ -168,14 +169,15 @@ function publicView(world: CreatorWorld, online: number) {
     view: world.view,
     // The published version players get (migration 0024); 0 before the first publication.
     version: world.version,
-    // Its name in OpenVibe.Media's views (views.ts); null while it is not everyone's, and then it shows none.
-    views_ref: worldViewRef(world),
+    // Its name in OpenVibe.Media's views (views.ts); null while it is not everyone's (a draft, taken down, or narrowed
+    // on its Share sheet while still published), and then it shows none.
+    views_ref: worldViewRef(world, everyone ? 'public' : null),
   }
 }
 
-function ownerView(world: CreatorWorld, online: number) {
+function ownerView(world: CreatorWorld, online: number, everyone: boolean) {
   return {
-    ...publicView(world, online),
+    ...publicView(world, online, everyone),
     status: world.status,
     revision: world.revision,
     created_at: new Date(world.createdAt).toISOString(),
@@ -227,6 +229,9 @@ export function parseJson(text: string): unknown {
 export function createWorldRoutes(opts: WorldRouteOptions) {
   const now = opts.now ?? Date.now
   const online = (id: string): number => opts.host.online().get(id) ?? 0
+  /** Whether this world is everyone's now: published and its share audience Everyone (views.ts). */
+  const everyoneOf = async (world: CreatorWorld): Promise<boolean> =>
+    (await everyonesWorlds([world], opts.sharing)).has(world.id)
   /** Runs a change with its events in one transaction (or without events when the outbox is off). */
   const withEvents = <T>(
     fn: (enqueue: (event: EventInput) => Promise<void>, t: Tx | null) => Promise<T>,
@@ -313,8 +318,10 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const page = Number(url.searchParams.get('page') ?? '1')
       if (!Number.isSafeInteger(page) || page < 1 || page > 1000) fail(400, 'invalid_query')
       const rows = await opts.store.listPublished(PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
+      const shown = rows.slice(0, PAGE_SIZE)
+      const everyone = await everyonesWorlds(shown, opts.sharing)
       send(res, 200, {
-        worlds: rows.slice(0, PAGE_SIZE).map((w) => publicView(w, online(w.id))),
+        worlds: shown.map((w) => publicView(w, online(w.id), everyone.has(w.id))),
         page,
         more: rows.length > PAGE_SIZE,
       })
@@ -325,10 +332,11 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const user = await signedIn(req)
       const worlds = await opts.store.listByOwner(user.subjectId)
       const team = await opts.store.listByMember(user.subjectId)
+      const everyone = await everyonesWorlds([...worlds, ...team], opts.sharing)
       send(res, 200, {
-        worlds: worlds.map((w) => ownerView(w, online(w.id))),
+        worlds: worlds.map((w) => ownerView(w, online(w.id), everyone.has(w.id))),
         // Worlds on someone else's team: edit and try them; their owner publishes, renames and deletes.
-        team: team.map((w) => ({ ...ownerView(w, online(w.id)), role: 'editor' })),
+        team: team.map((w) => ({ ...ownerView(w, online(w.id), everyone.has(w.id)), role: 'editor' })),
         max: opts.perPerson,
         limits: CREATOR_MAP_LIMITS,
         staff: isStaff(user),
@@ -362,7 +370,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       })
       await opts.sharing?.register(world).catch((err) => opts.log.warn('world share row not registered', { world: world.id, error: String(err?.message ?? err) }))
       opts.log.info('creator world created', { world: world.id })
-      send(res, 201, ownerView(world, 0))
+      send(res, 201, ownerView(world, 0, await everyoneOf(world)))
       return
     }
 
@@ -403,7 +411,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       await opts.sharing?.register(world).catch((err) => opts.log.warn('remix share row not registered', { world: world.id, error: String(err?.message ?? err) }))
       if (!own) await opts.store.countRemix(src.id)
       opts.log.info('creator world remixed', { world: world.id, from: src.id, version })
-      send(res, 201, ownerView(world, 0))
+      send(res, 201, ownerView(world, 0, await everyoneOf(world)))
       return
     }
 
@@ -470,7 +478,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
         opts.log.info('creator world team joined', { world: w.id })
       }
       send(res, 200, {
-        ...ownerView(w, online(w.id)),
+        ...ownerView(w, online(w.id), await everyoneOf(w)),
         role: w.ownerSubject === user.subjectId ? 'owner' : 'editor',
       })
       return
@@ -598,7 +606,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
           now: restored.version,
           scripts: result.scriptsChanged,
         })
-      send(res, 200, ownerView(restored, online(id)), { etag: `"${restored.revision}"` })
+      send(res, 200, ownerView(restored, online(id), await everyoneOf(restored)), { etag: `"${restored.revision}"` })
       return
     }
     if (sub && !isMap) fail(405, 'method_not_allowed')
@@ -648,10 +656,13 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       if (!user && !(await limited('publicRead', req, res, `ip:${opts.address(req)}`))) return
       const world = await visible(id, user)
       const mine = user?.subjectId === world.ownerSubject
+      const everyone = await everyoneOf(world)
       send(
         res,
         200,
-        mine || isStaff(user) ? ownerView(world, online(id)) : publicView(world, online(id)),
+        mine || isStaff(user)
+          ? ownerView(world, online(id), everyone)
+          : publicView(world, online(id), everyone),
       )
       return
     }
@@ -769,7 +780,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
         })
         await opts.host.changed(updated, id)
       }
-      send(res, 200, ownerView(updated as CreatorWorld, online(id)))
+      send(res, 200, ownerView(updated as CreatorWorld, online(id), await everyoneOf(updated as CreatorWorld)))
       return
     }
 

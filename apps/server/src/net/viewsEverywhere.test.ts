@@ -1,12 +1,15 @@
 import { readFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { describe, expect, it } from 'vitest'
-import type { CreatorWorld } from '@openvibe/persistence'
-import { renderHome, type HomeData } from './portalHome.js'
-import { worldPageHtml } from '../worlds/worldPage.js'
-import { worldViewRef } from '../worlds/views.js'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
+import { gatherHome, renderHome, type HomeData, type HomeSources } from './portalHome.js'
+import { createWorldPage, worldPageHtml } from '../worlds/worldPage.js'
+import type { WorldSharing } from '../worlds/sharing.js'
+import { everyonesWorlds, worldViewRef } from '../worlds/views.js'
 
 /**
  * Views on everything (the owner, 12-25: "add the views feature to everything else … so we can see how many
@@ -50,7 +53,9 @@ function gameCards(html: string): string[] {
     .split(/(?=<div class="game-card)/)
     .filter((c) => c.startsWith('<div class="game-card'))
 }
-const countPlaces = (html: string): number => (html.match(/data-ov-view-count/g) ?? []).length
+/** The elements that carry a count place (an attribute in a tag, not the stylesheet's selector for it). */
+const countPlaces = (html: string): number =>
+  (html.match(/<[a-z][^<>]*\sdata-ov-view-count[\s=>]/g) ?? []).length
 
 describe('the home page game cards', () => {
   it('name each game once and keep one place for its views beside the badge', () => {
@@ -84,26 +89,58 @@ describe('the home page game cards', () => {
 
 describe("a creator world's views ref", () => {
   it('is games:world:<id> for a published world and none for a draft, a taken-down world or a bad id', () => {
-    expect(worldViewRef(world('wk3j9x0a2bq', 'published'))).toBe('games:world:wk3j9x0a2bq')
-    expect(worldViewRef(world('wk3j9x0a2bq', 'draft'))).toBeNull()
-    expect(worldViewRef(world('wk3j9x0a2bq', 'hidden'))).toBeNull()
-    expect(worldViewRef(world('w"><script>', 'published'))).toBeNull()
+    expect(worldViewRef(world('wk3j9x0a2bq', 'published'), 'public')).toBe(
+      'games:world:wk3j9x0a2bq',
+    )
+    expect(worldViewRef(world('wk3j9x0a2bq', 'draft'), 'public')).toBeNull()
+    expect(worldViewRef(world('wk3j9x0a2bq', 'hidden'), 'public')).toBeNull()
+    expect(worldViewRef(world('w"><script>', 'published'), 'public')).toBeNull()
+  })
+
+  it('is none for a published world whose owner narrowed its Share sheet, or whose audience is not known', () => {
+    for (const audience of ['private', 'people', 'link', null] as const)
+      expect(worldViewRef(world('wk3j9x0a2bq', 'published'), audience)).toBeNull()
+  })
+
+  it("names only the published worlds the share rows still give to everyone, and none when they can't be read", async () => {
+    const worlds = [
+      world('wpublic0001', 'published'),
+      world('wonlyme0001', 'published'),
+      world('wdraft00001', 'draft'),
+    ]
+    const asked: string[][] = []
+    const sharing = {
+      publicIds: async (ws: readonly Pick<CreatorWorld, 'id' | 'status'>[]) => {
+        asked.push(ws.map((w) => w.id))
+        return new Set(['wpublic0001'])
+      },
+    }
+    expect([...(await everyonesWorlds(worlds, sharing))]).toEqual(['wpublic0001'])
+    expect(asked).toEqual([['wpublic0001', 'wonlyme0001']])
+    const down = { publicIds: async () => Promise.reject(new Error('database down')) }
+    expect([...(await everyonesWorlds(worlds, down))]).toEqual([])
+    // No platform, no share rows: the status is the audience.
+    expect([...(await everyonesWorlds(worlds, null))]).toEqual(['wpublic0001', 'wonlyme0001'])
   })
 })
 
 describe('the home page world cards', () => {
-  const data = (worlds: CreatorWorld[]): HomeData => ({
+  const data = (worlds: CreatorWorld[], everyone = worlds.map((w) => w.id)): HomeData => ({
     online: { scraplandia: 0, salvageRush: 0, worlds: 0 },
     titles: [],
     boards: { haulWeek: [], haulAll: [], rushWeek: [], rushAll: [] },
     heroes: [],
     worlds,
+    everyone: new Set(everyone),
     steam: null,
   })
   const cards = (html: string) => html.match(/<li class="world-card"[\s\S]*?<\/li>/g) ?? []
 
   it("carry a published world's ref and its count at the end of the meta line, by the author and the time", () => {
-    const [card] = cards(renderHome(data([world('wpublic0001', 'published')]), 10_000).sections)
+    // Three hours after it was published ("3 hours ago"; ten seconds would read "just now").
+    const [card] = cards(
+      renderHome(data([world('wpublic0001', 'published')]), 3 * 3_600_000).sections,
+    )
     expect(card).toContain('<li class="world-card" data-ov-view="games:world:wpublic0001">')
     expect(card).toMatch(
       /<span class="world-meta">by kim · 12 visits · [^<]+ ago <span data-ov-view-count><\/span><\/span>/,
@@ -116,11 +153,52 @@ describe('the home page world cards', () => {
     expect(card).toBeDefined()
     expect(card).not.toContain('data-ov-view')
   })
+
+  it('give a published world its owner set to Only me neither, nor any card when the audiences are not known', () => {
+    const both = [world('wpublic0001', 'published'), world('wonlyme0001', 'published')]
+    const [open, narrowed] = cards(renderHome(data(both, ['wpublic0001']), 10_000).sections)
+    expect(open).toContain('data-ov-view="games:world:wpublic0001"')
+    expect(narrowed).toContain('/worlds/wonlyme0001')
+    expect(narrowed).not.toContain('data-ov-view')
+    const unknown = { ...data(both) }
+    delete unknown.everyone
+    for (const card of cards(renderHome(unknown, 10_000).sections))
+      expect(card).not.toContain('data-ov-view')
+  })
+
+  it('are gathered with the share audiences of the worlds read, and a failed read counts none', async () => {
+    const both = [world('wpublic0001', 'published'), world('wonlyme0001', 'published')]
+    const src = (everyone: HomeSources['everyone']): HomeSources => ({
+      online: () => ({ scraplandia: 0, salvageRush: 0, worlds: 0 }),
+      titles: async () => [],
+      board: async () => [],
+      heroes: async () => [],
+      worlds: async () => both,
+      ...(everyone ? { everyone } : {}),
+      steam: async () => ({ top: [], sale: [], new: [], observed_at: null }) as never,
+    })
+    const read = await gatherHome(
+      src(async (ws) => new Set(ws.filter((w) => w.id === 'wpublic0001').map((w) => w.id))),
+    )
+    expect([...(read.everyone ?? [])]).toEqual(['wpublic0001'])
+    expect([
+      ...((await gatherHome(src(async () => Promise.reject(new Error('down'))))).everyone ?? []),
+    ]).toEqual([])
+    expect([...((await gatherHome(src(undefined))).everyone ?? [])]).toEqual([])
+  })
 })
 
 describe("a creator world's page", () => {
   it('counts a published world as opened and shows its views with the visits', () => {
-    const html = worldPageHtml(world('wpublic0001', 'published'), 'https://openvibe.games', shell)
+    const html = worldPageHtml(
+      world('wpublic0001', 'published'),
+      'https://openvibe.games',
+      shell,
+      undefined,
+      {
+        audience: 'public',
+      },
+    )
     expect(html).toContain(
       '<main id="main" class="world" data-ov-view-open="games:world:wpublic0001">',
     )
@@ -145,6 +223,83 @@ describe("a creator world's page", () => {
     expect(html).not.toContain('data-ov-view')
     expect(html).not.toContain('ov-views.js')
     expect(html).not.toContain('views-open.js')
+  })
+
+  it('opens nothing for a published world whose audience is not Everyone, or is not given', () => {
+    for (const options of [{ audience: 'private' as const }, { audience: 'people' as const }, {}]) {
+      const html = worldPageHtml(
+        world('wonlyme0001', 'published'),
+        'https://openvibe.games',
+        shell,
+        undefined,
+        options,
+      )
+      expect(html).not.toContain('data-ov-view')
+      expect(html).not.toContain('views-open.js')
+    }
+  })
+})
+
+describe('GET /worlds/<id>', () => {
+  let server: Server | null = null
+  afterEach(async () => {
+    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()))
+    server = null
+  })
+
+  /** The page as a signed-out visitor gets it, beside share rows that give Everyone only `everyone`. */
+  async function page(id: string, everyone: string[] | 'down'): Promise<string> {
+    const worlds = new Map([
+      ['wpublic0001', world('wpublic0001', 'published')],
+      ['wonlyme0001', world('wonlyme0001', 'published')],
+    ])
+    const sharing = {
+      publicIds: async (ws: readonly Pick<CreatorWorld, 'id'>[]) => {
+        if (everyone === 'down') throw new Error('database down')
+        return new Set(ws.map((w) => w.id).filter((w) => everyone.includes(w)))
+      },
+      viewerFromRequest: async () => null,
+      canView: async () => false,
+    } as unknown as WorldSharing
+    const handler = createWorldPage({
+      store: {
+        get: async (wid: string) => worlds.get(wid) ?? null,
+      } as unknown as CreatorWorldStore,
+      siteUrl: 'https://openvibe.games',
+      sharing,
+    })
+    server = createServer((req, res) => {
+      if (!handler(req, res)) {
+        res.writeHead(404)
+        res.end()
+      }
+    })
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const resp = await fetch(
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}/worlds/${id}`,
+    )
+    expect(resp.status).toBe(200)
+    const html = await resp.text()
+    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()))
+    server = null
+    return html
+  }
+
+  it("opens a world that is everyone's for a signed-out visitor", async () => {
+    expect(await page('wpublic0001', ['wpublic0001'])).toContain(
+      'data-ov-view-open="games:world:wpublic0001"',
+    )
+  })
+
+  it('sends Media no open and shows no count for a published world its owner set to Only me', async () => {
+    for (const html of [
+      await page('wonlyme0001', ['wpublic0001']),
+      await page('wpublic0001', 'down'),
+    ]) {
+      expect(html).not.toContain('data-ov-view')
+      expect(html).not.toContain('views-open.js')
+      expect(html).not.toContain('ov-views.js')
+    }
   })
 })
 
