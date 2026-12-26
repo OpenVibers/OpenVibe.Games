@@ -1,12 +1,13 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { runInNewContext } from 'node:vm'
-import { afterEach, describe, expect, it } from 'vitest'
+import { createContext, runInContext } from 'node:vm'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
 import {
+  AUDIENCE_WAIT_MS,
   createPortalHome,
   gatherHome,
   renderHome,
@@ -25,10 +26,12 @@ import { openTestDb } from '@openvibe/persistence/testing'
  */
 const client = fileURLToPath(new URL('../../../client/', import.meta.url))
 const portal = readFileSync(`${client}index.html`, 'utf8')
-const openScript = readFileSync(`${client}public/views-open.js`, 'utf8')
-const shell = createRequire(import.meta.url)('openvibe-shared/shell') as {
+const req = createRequire(import.meta.url)
+const shell = req('openvibe-shared/shell') as {
   page(o: Record<string, unknown>): string
 }
+/** The ov-views.js this server pins and serves at /shared/ov-views.js. */
+const sharedViews = readFileSync(req.resolve('openvibe-shared/ov-views'), 'utf8')
 
 const world = (
   id: string,
@@ -52,6 +55,20 @@ const world = (
   version: 1,
   ...extra,
 })
+
+/** Stores these worlds' rows (migration 0010) as they are, so the audience read sees their status now. */
+async function storeWorlds(
+  db: Awaited<ReturnType<typeof openTestDb>>,
+  worlds: CreatorWorld[],
+): Promise<void> {
+  for (const w of worlds)
+    await db.exec(
+      `INSERT INTO creator_worlds (id, owner_subject, owner_name, title, status, map, revision, created_at, updated_at, published_at)
+       VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, 'r1', 1, 2, $6)
+       ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, published_at = EXCLUDED.published_at`,
+      [w.id, w.ownerSubject, w.ownerName, w.title, w.status, w.publishedAt],
+    )
+}
 
 /** Each home game card's markup, from its opening tag to the next card or the end of the grid. */
 function gameCards(html: string): string[] {
@@ -237,6 +254,66 @@ describe('the home page cache', () => {
     everyone = 'down'
     expect((await home()).sections).not.toContain(REF)
   })
+
+  it('drops the ref of a world unpublished (no share row) or deleted since the build, read from the rows now', async () => {
+    const db = await openTestDb()
+    const open = world('wpublic0001', 'published')
+    await storeWorlds(db, [open])
+    const audiences = createWorldAudiences(db)
+    let now = 1_000_000
+    const src: HomeSources = {
+      ...homeSrc([open], () => []),
+      everyone: (ws) => everyonesWorlds(ws, audiences),
+    }
+    const home = createPortalHome(src, { now: () => now })
+    expect((await home()).sections).toContain(REF)
+    // Unpublish: no share row narrows it; the cached copy still says published.
+    await db.exec(
+      `UPDATE creator_worlds SET status = 'draft', published_at = NULL WHERE id = 'wpublic0001'`,
+    )
+    now += 1_000
+    expect((await home()).sections).not.toContain(REF)
+    // Published again, then deleted: the cached copy names a world that is gone.
+    await db.exec(`UPDATE creator_worlds SET status = 'published' WHERE id = 'wpublic0001'`)
+    expect((await home()).sections).toContain(REF)
+    await db.exec(`DELETE FROM creator_worlds WHERE id = 'wpublic0001'`)
+    expect((await home()).sections).not.toContain(REF)
+  })
+
+  it('serves the warm page without refs when the audience read does not answer in time', async () => {
+    let hang = false
+    const both = [world('wpublic0001', 'published')]
+    const src: HomeSources = {
+      ...homeSrc(both, () => ['wpublic0001']),
+      everyone: (ws) =>
+        hang
+          ? new Promise<ReadonlySet<string>>(() => undefined)
+          : Promise.resolve(new Set(ws.map((w) => w.id))),
+    }
+    let now = 1_000_000
+    const home = createPortalHome(src, { now: () => now })
+    expect((await home()).sections).toContain(REF)
+    hang = true
+    now += 1_000
+    vi.useFakeTimers()
+    try {
+      let got: string | null = null
+      void home().then((p) => (got = p.sections))
+      await vi.advanceTimersByTimeAsync(AUDIENCE_WAIT_MS)
+      expect(got).not.toBeNull()
+      expect(got).toContain('/worlds/wpublic0001')
+      expect(got).not.toContain(REF)
+      // A rebuild whose audience read hangs ends too, without refs, and the next rebuild can start.
+      now += 600_000
+      let stale: string | null = null
+      void home().then((p) => (stale = p.sections))
+      await vi.advanceTimersByTimeAsync(AUDIENCE_WAIT_MS * 2)
+      expect(stale).not.toBeNull()
+      expect(stale).not.toContain(REF)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("a creator world's page", () => {
@@ -256,9 +333,8 @@ describe("a creator world's page", () => {
     expect(html).toContain(
       '<p class="stats">12 visits · version 1 <span data-ov-view-count="games:world:wpublic0001"></span></p>',
     )
-    expect(html).toMatch(
-      /<script src="\/shared\/ov-views\.js\?v=[0-9a-f]+" defer><\/script>\n<script src="\/views-open\.js" defer><\/script>/,
-    )
+    expect(html).toMatch(/<script src="\/shared\/ov-views\.js\?v=[0-9a-f]+" defer><\/script>/)
+    expect(html).not.toContain('views-open.js')
     expect(countPlaces(html)).toBe(1)
   })
 
@@ -407,6 +483,7 @@ describe('GET /worlds/<id>', () => {
 
   it("keeps the owner's stored Only me after a restart without the platform (no sharing client)", async () => {
     const db = await openTestDb()
+    await storeWorlds(db, [...worlds.values()])
     await db.exec(
       `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
        VALUES ('games', 'world', 'wonlyme0001', $1::jsonb, 'private')
@@ -426,36 +503,160 @@ describe('GET /worlds/<id>', () => {
     expect(open.status).toBe(200)
     expect(open.html).toContain('data-ov-view-open="games:world:wpublic0001"')
   })
+
+  it('shows the owner their own Only me world when sharing is off and the Network signs them in, and nobody else', async () => {
+    const db = await openTestDb()
+    await storeWorlds(db, [...worlds.values()])
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', 'wonlyme0001', $1::jsonb, 'private')
+       ON CONFLICT (service, kind, resource_id) DO UPDATE SET audience = 'private'`,
+      [JSON.stringify({ type: 'user', id: 'usr_01J0000000000000000000000K' })],
+    )
+    // The Network's /api/auth/me: kim's token is kim (the owner), lee's is lee.
+    const accounts: Record<string, { id: string; username: string; subject_id: string }> = {
+      'kim-token': { id: '1', username: 'kim', subject_id: 'usr_01J0000000000000000000000K' },
+      'lee-token': { id: '2', username: 'lee', subject_id: 'usr_01J0000000000000000000000L' },
+    }
+    const network = createServer((rq, rs) => {
+      const token = /^Bearer (.+)$/.exec(rq.headers.authorization ?? '')?.[1] ?? ''
+      const user = accounts[token]
+      rs.writeHead(user ? 200 : 401, { 'content-type': 'application/json' })
+      rs.end(JSON.stringify(user ? { user } : { error: 'unauthorized' }))
+    })
+    await new Promise<void>((resolve) => network.listen(0, '127.0.0.1', resolve))
+    const networkAuthUrl = `http://127.0.0.1:${(network.address() as AddressInfo).port}/api/auth/me`
+    try {
+      const audiences = createWorldAudiences(db)
+      const as = async (token: string | null) => {
+        const handler = createWorldPage({
+          store,
+          siteUrl: 'https://openvibe.games',
+          audiences,
+          networkAuthUrl,
+        })
+        server = createServer((rq, rs) => {
+          if (!handler(rq, rs)) {
+            rs.writeHead(404)
+            rs.end()
+          }
+        })
+        await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+        const resp = await fetch(
+          `http://127.0.0.1:${(server.address() as AddressInfo).port}/worlds/wonlyme0001`,
+          token ? { headers: { cookie: `ovg_sso=${token}` } } : {},
+        )
+        const out = {
+          status: resp.status,
+          cache: resp.headers.get('cache-control'),
+          html: await resp.text(),
+        }
+        await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()))
+        server = null
+        return out
+      }
+      const owner = await as('kim-token')
+      expect(owner.status).toBe(200)
+      expect(owner.cache).toBe('private, no-store')
+      expect(owner.html).toContain('World wonlyme0001')
+      expect(owner.html).not.toContain('data-ov-view')
+      for (const other of [null, 'lee-token', 'forged-token']) {
+        const got = await as(other)
+        expect(got.status).toBe(404)
+        expect(got.html).not.toContain('World wonlyme0001')
+      }
+    } finally {
+      await new Promise<void>((resolve) => network.close(() => resolve()))
+    }
+  })
 })
 
-describe('views-open.js', () => {
-  /** Runs the file in a page holding `mark` (or none) beside an OpenVibeViews that records each open. */
-  function run(mark: string | null, times = 1, views: unknown = undefined) {
-    const opened: unknown[] = []
-    const win: Record<string, unknown> = {
-      OpenVibeViews: views ?? { open: (ref: unknown) => opened.push(ref) },
-    }
-    const doc = {
-      querySelector: (sel: string) =>
-        sel === '[data-ov-view-open]' && mark !== null
-          ? { getAttribute: (name: string) => (name === 'data-ov-view-open' ? mark : null) }
-          : null,
-    }
-    for (let i = 0; i < times; i++) runInNewContext(openScript, { window: win, document: doc })
-    return opened
+/**
+ * Loads a page's own scripts in a bare window: openvibe-shared's ov-views.js as this server serves it, and any script of
+ * this site's own public folder the page names. Other shared files (the frame) are not loaded. Returns the opens sent to
+ * Media (an `open` event at 0 s) once the batch goes out.
+ */
+function opensOf(html: string): unknown[] {
+  const mark = /<[a-z]+\s[^>]*data-ov-view-open="([^"]*)"/.exec(html)?.[1] ?? null
+  const marked = {
+    nodeType: 1,
+    getAttribute: (name: string) => (name === 'data-ov-view-open' ? mark : null),
+    matches: (sel: string) => sel === '[data-ov-view-open]',
+    querySelector: () => null,
+    querySelectorAll: () => [],
   }
+  const doc = {
+    nodeType: 9,
+    readyState: 'complete',
+    hidden: false,
+    currentScript: null,
+    body: null,
+    head: { appendChild: () => undefined },
+    getElementById: () => null,
+    createElement: () => ({}),
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    querySelector: (sel: string) =>
+      sel === '[data-ov-view-open]' && mark !== null ? marked : null,
+    querySelectorAll: (sel: string) =>
+      sel === '[data-ov-view-open]' && mark !== null ? [marked] : [],
+  }
+  const timers: (() => void)[] = []
+  const posted: { how?: string; seconds?: number; ref?: Record<string, unknown> }[] = []
+  const win: Record<string, unknown> = {
+    document: doc,
+    location: { hostname: 'openvibe.games' },
+    navigator: {},
+    sessionStorage: { getItem: () => null, setItem: () => undefined },
+    setTimeout: (fn: () => void) => timers.push(fn),
+    clearTimeout: () => undefined,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    fetch: async (_url: string, init: { body: string }) => {
+      posted.push(...(JSON.parse(init.body) as { events: typeof posted }).events)
+      return { ok: true }
+    },
+  }
+  win.window = win
+  const ctx = createContext(win)
+  for (const [, src] of html.matchAll(/<script\s[^>]*src="([^"]+)"/g)) {
+    const path = (src ?? '').split('?')[0] ?? ''
+    if (path === '/shared/ov-views.js') runInContext(sharedViews, ctx)
+    else if (/^\/[A-Za-z0-9._-]+\.js$/.test(path) && existsSync(`${client}public${path}`))
+      runInContext(readFileSync(`${client}public${path}`, 'utf8'), ctx)
+  }
+  // Every timer due once (the 2 s batch among them): what was sent at load goes out.
+  for (const fire of timers.splice(0)) fire()
+  return posted.filter((e) => e.how === 'open' && e.seconds === 0).map((e) => e.ref)
+}
 
-  it("opens the page's own item once, even when the file runs twice", () => {
-    expect(run('games:world:wpublic0001', 2)).toEqual([
-      { service: 'games', kind: 'world', id: 'wpublic0001' },
-    ])
+describe("a world page's open, through the pinned ov-views.js", () => {
+  const page = (options: Parameters<typeof worldPageHtml>[4]) =>
+    worldPageHtml(
+      world('wpublic0001', 'published'),
+      'https://openvibe.games',
+      shell,
+      undefined,
+      options,
+    )
+
+  it('is sent once per load: the library opens the mark itself, and nothing on the page opens it again', () => {
+    const opens = opensOf(page({ audience: 'public' }))
+    expect(opens).toHaveLength(1)
+    expect(opens[0]).toMatchObject({ service: 'games', kind: 'world', id: 'wpublic0001' })
+    // The page names no opener of its own.
+    expect(existsSync(`${client}public/views-open.js`)).toBe(false)
   })
 
-  it('sends nothing without a mark, for a malformed one, or before ov-views.js is there', () => {
-    expect(run(null)).toEqual([])
-    expect(run('games:world:')).toEqual([])
-    expect(run('games:world:a b')).toEqual([])
-    expect(run('Games:world:wpublic0001')).toEqual([])
-    expect(() => run('games:world:wpublic0001', 1, {})).not.toThrow()
+  it('is not sent for a page without the mark, a malformed mark, or without the library', () => {
+    expect(opensOf(page({ audience: 'private' }))).toEqual([])
+    expect(opensOf(page({ draft: true }))).toEqual([])
+    const html = page({ audience: 'public' })
+    expect(
+      opensOf(html.replace(/data-ov-view-open="[^"]*"/, 'data-ov-view-open="games:world:"')),
+    ).toEqual([])
+    expect(
+      opensOf(html.replace(/<script\s[^>]*src="\/shared\/ov-views\.js[^"]*"[^>]*><\/script>/, '')),
+    ).toEqual([])
   })
 })

@@ -88,9 +88,11 @@ export interface WorldRouteOptions {
   sharing?: WorldSharing
   /**
    * The stored share audiences (worlds/views.ts createWorldAudiences), read even when sharing is off: a world's views ref
-   * needs its audience to be Everyone. Left out, `sharing`'s read; with neither, no world carries a ref.
+   * needs its audience to be Everyone, and a published world narrowed to Only me or Specific people is read (its map,
+   * its versions, a remix of it) only by those a draft admits. Left out, `sharing`'s read; with neither (no share rows
+   * at all), no world carries a ref and a published world is anyone's.
    */
-  audiences?: Pick<WorldAudiences, 'publicIds'>
+  audiences?: Pick<WorldAudiences, 'publicIds' | 'audienceOf'>
   /** Whether worlds' scripts run here (GAMES_CREATOR_SCRIPTS); they are kept either way. */
   scriptsRun?: boolean
   now?: () => number
@@ -238,6 +240,12 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
   const audiences = opts.audiences ?? opts.sharing ?? null
   const everyoneOf = async (world: CreatorWorld): Promise<boolean> =>
     (await everyonesWorlds([world], audiences)).has(world.id)
+  /** A published world anyone may read: its audience Everyone or Anyone with the link (no share rows: published is). */
+  const openToAnyone = async (world: CreatorWorld): Promise<boolean> => {
+    if (!audiences) return true
+    const audience = await audiences.audienceOf(world).catch(() => 'private' as const)
+    return audience === 'public' || audience === 'link'
+  }
   /** Runs a change with its events in one transaction (or without events when the outbox is off). */
   const withEvents = <T>(
     fn: (enqueue: (event: EventInput) => Promise<void>, t: Tx | null) => Promise<T>,
@@ -281,16 +289,17 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
   }
 
   /**
-   * A world the caller may see: published, theirs, staff, on its team (migration 0015), or a draft the
-   * owner shared with them before publishing (share.v1, `people`). A hidden world stays staff-only.
-   * Anything else is not found.
+   * A world the caller may see: published and open (its share audience Everyone or Anyone with the link), theirs, staff,
+   * on its team (migration 0015), or one the owner shared with them (share.v1, `people`): a draft, or a published world
+   * narrowed on its Share sheet (the sheet leaves the status published). A hidden world stays its owner's and staff's.
+   * Anything else is not found, and an audience that cannot be read admits nobody new.
    */
   const visible = async (id: string, user: NetworkUser | null): Promise<CreatorWorld> => {
     const world = CREATOR_WORLD_ID.test(id) ? await opts.store.get(id) : null
     if (!world) return fail(404, 'world_not_found')
-    if (world.status === 'published' || isStaff(user) || world.ownerSubject === user?.subjectId)
-      return world
-    if (world.status !== 'draft') return fail(404, 'world_not_found')
+    if (isStaff(user) || world.ownerSubject === user?.subjectId) return world
+    if (world.status === 'hidden') return fail(404, 'world_not_found')
+    if (world.status === 'published' && (await openToAnyone(world))) return world
     if (user?.subjectId && (await opts.store.isMember(world.id, user.subjectId))) return world
     if (user?.subjectId && opts.sharing && (await opts.sharing.canView(user, world.id).catch(() => false))) return world
     return fail(404, 'world_not_found')
@@ -389,7 +398,9 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       if (!(await opts.limits.worldWrite(req, res, `world:${user.subjectId}`))) return
       const source = await opts.store.get(remix[1] ?? '')
       const own = !!source && source.ownerSubject === user.subjectId
-      if (!source || (source.status !== 'published' && !own)) fail(404, 'not_found')
+      // Another's world is remixed only while it is published and open to anyone: a remix copies its map.
+      if (!source || (!own && (source.status !== 'published' || !(await openToAnyone(source)))))
+        fail(404, 'not_found')
       if ((await opts.store.countByOwner(user.subjectId)) >= opts.perPerson)
         fail(409, 'world_limit', {
           detail: `You can keep ${opts.perPerson} worlds. Delete one to make another.`,

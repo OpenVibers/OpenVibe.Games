@@ -8,49 +8,58 @@ export type WorldAudience = 'public' | 'link' | 'people' | 'private'
 const AUDIENCES: readonly string[] = ['public', 'link', 'people', 'private']
 
 /**
- * The stored share audiences of creator worlds, read straight from the `shares` table (migration 0021). It needs no
- * platform client: the rows stay in the database when Games restarts without `OV_OAUTH_CLIENT_SECRET` and sharing is
- * off, and an owner's Only me still holds then. A world with no row falls back to its status (published → Everyone,
- * else Only me), as the share sheet registers it.
+ * The stored share audiences of creator worlds, read straight from the database: the world's row now (migration 0010)
+ * and its `shares` row (migration 0021). It needs no platform client: the rows stay in the database when Games restarts
+ * without `OV_OAUTH_CLIENT_SECRET` and sharing is off, and an owner's Only me still holds then. A world with no share
+ * row falls back to its stored status (published → Everyone, else Only me), as the share sheet registers it.
+ *
+ * The status is the stored one, never the caller's copy: the home page checks its cached worlds again on every request,
+ * and a world unpublished since (with no share row to narrow it) or deleted is Only me, not the cached "published".
  */
 export interface WorldAudiences {
   audienceOf(world: Pick<CreatorWorld, 'id' | 'status'> | null): Promise<WorldAudience>
-  /** The ids among these worlds whose audience is Everyone, in one read. */
+  /** The ids among these worlds that exist, are published now and whose audience is Everyone, in one read. */
   publicIds(worlds: readonly Pick<CreatorWorld, 'id' | 'status'>[]): Promise<Set<string>>
 }
 
 export function createWorldAudiences(db: Pick<Db, 'many'>): WorldAudiences {
+  /** Each world that exists now: its stored status and its audience (a missing world is not in the map). */
   async function audiences(
     worlds: readonly Pick<CreatorWorld, 'id' | 'status'>[],
-  ): Promise<Map<string, WorldAudience>> {
-    const out = new Map<string, WorldAudience>()
+  ): Promise<Map<string, { status: string; audience: WorldAudience }>> {
+    const out = new Map<string, { status: string; audience: WorldAudience }>()
     if (!worlds.length) return out
-    const rows = await db.many<{ resource_id: string; audience: string }>(
-      'SELECT resource_id, audience FROM shares WHERE service = $1 AND kind = $2 AND resource_id = ANY($3::text[])',
+    const rows = await db.many<{ id: string; status: string; audience: string | null }>(
+      `SELECT w.id, w.status, s.audience
+         FROM creator_worlds w
+         LEFT JOIN shares s ON s.service = $1 AND s.kind = $2 AND s.resource_id = w.id COLLATE "C"
+        WHERE w.id = ANY($3::text[])`,
       ['games', 'world', worlds.map((w) => String(w.id))],
     )
-    const stored = new Map(rows.map((r) => [String(r.resource_id), r.audience]))
-    for (const world of worlds) {
-      const audience = stored.get(String(world.id))
-      out.set(
-        world.id,
-        audience !== undefined && AUDIENCES.includes(audience)
-          ? (audience as WorldAudience)
-          : world.status === 'published'
-            ? 'public'
-            : 'private',
-      )
+    for (const row of rows) {
+      const status = String(row.status)
+      const audience = row.audience
+      out.set(String(row.id), {
+        status,
+        audience:
+          audience !== null && AUDIENCES.includes(audience)
+            ? (audience as WorldAudience)
+            : status === 'published'
+              ? 'public'
+              : 'private',
+      })
     }
     return out
   }
   return {
     async audienceOf(world) {
       if (!world) return 'private'
-      return (await audiences([world])).get(world.id) ?? 'private'
+      return (await audiences([world])).get(world.id)?.audience ?? 'private'
     },
     async publicIds(worlds) {
       const out = new Set<string>()
-      for (const [id, audience] of await audiences(worlds)) if (audience === 'public') out.add(id)
+      for (const [id, now] of await audiences(worlds))
+        if (now.status === 'published' && now.audience === 'public') out.add(id)
       return out
     },
   }

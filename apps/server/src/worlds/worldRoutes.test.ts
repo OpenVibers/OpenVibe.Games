@@ -212,7 +212,11 @@ describe('/api/worlds', () => {
     const ref = `games:world:${id}`
     const refs = async () => ({
       list: (await call('GET', '/api/worlds')).body.worlds?.[0]?.views_ref,
-      guest: (await call('GET', `/api/worlds/${id}`)).body.views_ref,
+      guest: await (async () => {
+        const got = await call('GET', `/api/worlds/${id}`)
+        // Narrowed, it is not the guest's to read at all.
+        return got.status === 404 ? 'not found' : got.body.views_ref
+      })(),
       own: (await call('GET', '/api/worlds/mine', 'kim')).body.worlds?.[0]?.views_ref,
     })
     expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
@@ -221,7 +225,7 @@ describe('/api/worlds', () => {
     if (!owner) throw new Error('no owner viewer')
     await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'private' })
     expect((await store.get(id))?.status).toBe('published')
-    expect(await refs()).toEqual({ list: null, guest: null, own: null })
+    expect(await refs()).toEqual({ list: null, guest: 'not found', own: null })
     // Everyone again: counted again.
     await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'public' })
     expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
@@ -235,7 +239,11 @@ describe('/api/worlds', () => {
     const ref = `games:world:${id}`
     const refs = async () => ({
       list: (await call('GET', '/api/worlds')).body.worlds?.[0]?.views_ref,
-      guest: (await call('GET', `/api/worlds/${id}`)).body.views_ref,
+      guest: await (async () => {
+        const got = await call('GET', `/api/worlds/${id}`)
+        // Narrowed, it is not the guest's to read at all.
+        return got.status === 404 ? 'not found' : got.body.views_ref
+      })(),
       own: (await call('GET', '/api/worlds/mine', 'kim')).body.worlds?.[0]?.views_ref,
     })
     // No row yet: the status is the audience.
@@ -245,9 +253,39 @@ describe('/api/worlds', () => {
        VALUES ('games', 'world', $1, $2::jsonb, 'private')`,
       [id, JSON.stringify({ type: 'user', id: KIM })],
     )
-    expect(await refs()).toEqual({ list: null, guest: null, own: null })
+    expect(await refs()).toEqual({ list: null, guest: 'not found', own: null })
     await db.exec(`UPDATE shares SET audience = 'public' WHERE resource_id = $1`, [id])
     expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
+  })
+
+  it("keeps a published world its owner set to Only me (sharing off, the stored row) from everyone the row does not admit", async () => {
+    const { call, db } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    // Everyone (no row yet): anyone reads it, its map and its versions, and may remix it.
+    expect((await call('GET', `/api/worlds/${id}/map`)).status).toBe(200)
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $2::jsonb, 'private')`,
+      [id, JSON.stringify({ type: 'user', id: KIM })],
+    )
+    for (const as of [undefined, 'lee', 'guest']) {
+      expect((await call('GET', `/api/worlds/${id}/map`, as)).status).toBe(404)
+      expect((await call('GET', `/api/worlds/${id}`, as)).status).toBe(404)
+      expect((await call('GET', `/api/worlds/${id}/versions`, as)).status).toBe(404)
+    }
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(404)
+    // Its owner and staff still read it.
+    for (const as of ['kim', 'staff']) {
+      expect((await call('GET', `/api/worlds/${id}/map`, as)).status).toBe(200)
+      expect((await call('GET', `/api/worlds/${id}`, as)).status).toBe(200)
+    }
+    // Specific people is the same for whoever is not on the list; Anyone with the link opens it again.
+    await db.exec(`UPDATE shares SET audience = 'people' WHERE resource_id = $1`, [id])
+    expect((await call('GET', `/api/worlds/${id}/map`)).status).toBe(404)
+    await db.exec(`UPDATE shares SET audience = 'link' WHERE resource_id = $1`, [id])
+    expect((await call('GET', `/api/worlds/${id}/map`)).status).toBe(200)
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(201)
   })
 
   it('cleans titles: trimmed, control characters out, length capped', () => {

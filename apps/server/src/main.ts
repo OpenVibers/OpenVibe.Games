@@ -856,6 +856,8 @@ async function main(): Promise<void> {
     log: log.child({ system: 'creator-worlds' }),
     maxRunning: config.creatorWorldsMax,
     idleMs: config.creatorWorldIdleSeconds * 1000,
+    // An owner's Only me holds for joins too, with or without the platform (worlds/views.ts).
+    audienceOf: (world) => worldAudiences.audienceOf(world),
     ...(worldSharing
       ? {
           canViewShared: (id: string, subject: string) =>

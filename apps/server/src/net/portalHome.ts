@@ -31,6 +31,44 @@ const sharedServe = sharedRequire('openvibe-shared/serve') as SharedServe
 
 const CACHE_MS = 60_000
 const FIRST_WAIT_MS = 2_500
+/**
+ * How long a home request waits for the worlds' share audiences (worlds/views.ts) before it is served without any world
+ * card's views ref: a slow or stuck read never holds the page, and never names a world it could not check.
+ */
+export const AUDIENCE_WAIT_MS = 250
+
+/** Which worlds are everyone's, within AUDIENCE_WAIT_MS; a read that fails or is late names none. */
+async function boundedEveryone(
+  src: HomeSources,
+  worlds: CreatorWorld[],
+  log?: Pick<Logger, 'warn'>,
+): Promise<ReadonlySet<string>> {
+  const reader = src.everyone
+  if (!reader) return new Set<string>()
+  const none: ReadonlySet<string> = new Set<string>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<ReadonlySet<string>>((resolve) => {
+    timer = setTimeout(() => {
+      log?.warn('home section unavailable', { section: 'world-audience', error: 'timed out' })
+      resolve(none)
+    }, AUDIENCE_WAIT_MS)
+    timer.unref?.()
+  })
+  const read = Promise.resolve()
+    .then(() => reader.call(src, worlds))
+    .catch((err: unknown) => {
+    log?.warn('home section unavailable', {
+      section: 'world-audience',
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return none
+  })
+  try {
+    return await Promise.race([read, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const ACHIEVEMENTS_SITE = 'https://openvibe.games'
 
 export interface BoardRow {
@@ -613,10 +651,9 @@ export async function gatherHome(src: HomeSources, log?: Pick<Logger, 'warn'>): 
     soft('steam', src.steam(), null as SteamLists | null),
     src.liveGames ? soft('live-games', src.liveGames(), [] as LiveGame[]) : Promise.resolve([] as LiveGame[]),
   ])
-  // Which worlds' cards may carry a views ref: read after the worlds, and a failed read names none.
-  const everyone = src.everyone
-    ? await soft('world-audience', src.everyone(worlds), new Set<string>() as ReadonlySet<string>)
-    : new Set<string>()
+  // Which worlds' cards may carry a views ref: read after the worlds; a failed or late read names none (and never holds
+  // the build, which would hold every rebuild after it).
+  const everyone = await boundedEveryone(src, worlds, log)
   return { online, titles, boards: { haulWeek, haulAll, rushWeek, rushAll }, heroes, worlds, everyone, steam, liveGames }
 }
 
@@ -779,20 +816,12 @@ export function createPortalHome(
   /**
    * The cached build, with its world cards' views refs checked again first: which worlds are everyone's is read on
    * every request, so a world its owner set to Only me loses its ref at once, never after the next rebuild (and never
-   * through the old copy served while one runs). A failed read names none.
+   * through the old copy served while one runs). A failed read, or one not back within AUDIENCE_WAIT_MS, names none.
    */
   const current = async (c: { at: number; data: HomeData; parts: HomeParts }): Promise<HomeParts> => {
     const before = c.data.everyone ?? new Set<string>()
     if (!c.data.worlds.length || (!src.everyone && !before.size)) return c.parts
-    const everyone: ReadonlySet<string> = src.everyone
-      ? await src.everyone(c.data.worlds).catch((err: unknown) => {
-          log?.warn('home section unavailable', {
-            section: 'world-audience',
-            error: err instanceof Error ? err.message : String(err),
-          })
-          return new Set<string>()
-        })
-      : new Set<string>()
+    const everyone = await boundedEveryone(src, c.data.worlds, log)
     if (everyone.size === before.size && [...everyone].every((id) => before.has(id))) return c.parts
     const data = { ...c.data, everyone }
     const parts = renderHome(data, now(), opts.site, opts.playSite)

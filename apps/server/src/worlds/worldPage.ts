@@ -7,6 +7,7 @@ import { withLookBoot } from '../net/lookBoot.js'
 import type { WorldSharing } from './sharing.js'
 import { worldViewRef, type WorldAudience, type WorldAudiences } from './views.js'
 import { versionSharedRefs } from '../net/sharedAssets.js'
+import { viewerAccountKey } from '../net/viewer.js'
 
 /**
  * GET /worlds/<id>: a creator world's own page inside the OpenVibe Frame (openvibe-shared/shell), the page
@@ -67,11 +68,12 @@ export function worldPageHtml(
       : ''
   }${world.version ? ` · version ${world.version}` : ''}`
   // Its views (openvibe-shared ov-views.js): only the page of a world that is everyone's (published, audience Everyone)
-  // counts as opened and shows the number; one its owner narrowed on the Share sheet tells Media nothing.
+  // counts as opened and shows the number; one its owner narrowed on the Share sheet tells Media nothing. ov-views.js
+  // (4.532.0 and later) opens the page's [data-ov-view-open] by itself, once per item: nothing here calls open again.
   const views = draft ? null : worldViewRef(world, audience)
   // The count's separator rides with the script, so a page without views names none of it.
   const viewsHead = views
-    ? `\n<style>.world .stats [data-ov-view-count]:not(:empty)::before{content:'·'}</style>\n${versionSharedRefs('<script src="/shared/ov-views.js" defer></script>')}\n<script src="/views-open.js" defer></script>`
+    ? `\n<style>.world .stats [data-ov-view-count]:not(:empty)::before{content:'·'}</style>\n${versionSharedRefs('<script src="/shared/ov-views.js" defer></script>')}`
     : ''
   const links = [
     { label: 'Creator worlds', href: '/worlds' },
@@ -142,6 +144,19 @@ export function createWorldPage(opts: {
   const shell = (opts.require ?? createRequire(import.meta.url))('openvibe-shared/shell') as Shell
   const siteUrl = opts.siteUrl.replace(/\/+$/, '')
   const audiences = opts.audiences ?? opts.sharing ?? null
+  /** Whether the signed-in viewer may read a page that is not open to everyone: on its share row, else its owner. */
+  const mayRead = async (req: IncomingMessage, world: CreatorWorld): Promise<boolean> => {
+    if (opts.sharing) {
+      const viewer = await opts.sharing.viewerFromRequest(req, opts.networkAuthUrl ?? null).catch(() => null)
+      if (!viewer) return false
+      return await opts.sharing
+        .canView({ subjectId: viewer.subject.id, name: '', rank: null, id: '' }, world.id)
+        .catch(() => false)
+    }
+    if (!opts.networkAuthUrl) return false
+    const key = await viewerAccountKey(req, { networkAuthUrl: opts.networkAuthUrl }).catch(() => null)
+    return !!key && key.startsWith('usr_') && key === world.ownerSubject
+  }
   return (req: IncomingMessage, res: ServerResponse): boolean => {
     const path = (req.url ?? '/').split('?')[0] ?? '/'
     const match = /^\/worlds\/([^/]+)$/.exec(path)
@@ -154,13 +169,9 @@ export function createWorldPage(opts: {
         world?.status === 'published' ? (audiences ? await audiences.audienceOf(world) : 'public') : null
       const open = audience === 'public' || audience === 'link'
       // A draft, or a published world narrowed to Only me / Specific people: the share row's check for whoever is
-      // signed in. A taken-down world stays the 404.
-      const listed = !!world && !open && world.status !== 'hidden' && !!opts.sharing &&
-        await (async () => {
-          const viewer = await opts.sharing!.viewerFromRequest(req, opts.networkAuthUrl ?? null).catch(() => null)
-          if (!viewer) return false
-          return await opts.sharing!.canView({ subjectId: viewer.subject.id, name: '', rank: null, id: '' }, world.id).catch(() => false)
-        })()
+      // signed in. Without sharing (no platform client) the owner, signed in through the Network, still reads it. A
+      // taken-down world stays the 404.
+      const listed = !!world && !open && world.status !== 'hidden' && (await mayRead(req, world))
       if (!world || (!open && !listed)) {
         sendNotFound(req, res, path, LINKS)
         return

@@ -61,6 +61,64 @@ it('decides who joins a world that is not published', () => {
   expect(mayJoin(published, guest)).toBe(true)
 })
 
+it('lets only those a draft admits join a published world its owner narrowed to Only me or Specific people', async () => {
+  const as = (identity: NonNullable<GameConnection['identity']>): GameConnection => ({
+    identity,
+    send: () => {},
+    close: () => {},
+  })
+  const kim = as({ subject: KIM, rank: null, authIat: null })
+  const lee = as({ subject: LEE, rank: null, authIat: null })
+  const admin = as({ subject: LEE, rank: 'admin', authIat: null })
+  const guest = as({ guestKeyHash: 'a'.repeat(64) })
+  const published = { id: 'wonlyme0001', ownerSubject: KIM, status: 'published' } as CreatorWorld
+  expect([kim, lee, admin, guest].map((c) => mayJoin(published, c, false, true))).toEqual([
+    true,
+    false,
+    true,
+    false,
+  ])
+  expect(mayJoin(published, lee, true, true)).toBe(true)
+
+  // The host reads the stored audience on each join; a refused join never reads the map.
+  let audience: 'public' | 'link' | 'people' | 'private' | 'down' = 'private'
+  const mapReads: string[] = []
+  const host = new CreatorWorldHost({
+    store: {
+      get: async () => published,
+      isMember: async () => false,
+      map: async (id: string) => {
+        mapReads.push(id)
+        return null
+      },
+    } as never,
+    start: async () => null,
+    log,
+    maxRunning: 4,
+    idleMs: 60_000,
+    canViewShared: async (_id, subject) => subject === LEE && audience === 'people',
+    audienceOf: async () => {
+      if (audience === 'down') throw new Error('database down')
+      return audience
+    },
+  })
+  const join = async (c: GameConnection) => {
+    mapReads.length = 0
+    await host.open('world:wonlyme0001', c)
+    return mapReads.length > 0
+  }
+  expect(await join(guest)).toBe(false)
+  expect(await join(lee)).toBe(false)
+  expect(await join(kim)).toBe(true)
+  audience = 'people'
+  expect(await join(guest)).toBe(false)
+  expect(await join(lee)).toBe(true)
+  audience = 'down'
+  expect(await join(guest)).toBe(false)
+  audience = 'link'
+  expect(await join(guest)).toBe(true)
+})
+
 it('starts a published creator world on the first join, sandboxes characters, refuses beyond the cap, stops when idle', async () => {
   const db = await openTestDb()
   const rapier = await loadRapier()
