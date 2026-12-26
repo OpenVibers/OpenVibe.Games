@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { extname } from 'node:path'
+import { withLookBoot } from './lookBoot.js'
 
 interface KitGone {
   gone(o: { title: string; text: string; actions: readonly NotFoundLink[] }): string
@@ -69,7 +70,7 @@ export function notFoundPage(path: string, links: readonly NotFoundLink[]): stri
         .map((l) => `<a class="ovk-btn ovk-btn--quiet ovk-btn--small" href="${escapeHtml(l.href)}"><span>${escapeHtml(l.label)}</span></a>`)
         .join('')}</nav>`
     : ''
-  return `<!doctype html>
+  return withLookBoot(`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -99,7 +100,7 @@ main .ovk-gone { min-height: 0; padding: 0; }
 <footer id="ov-footer" class="ovf"></footer>
 </body>
 </html>
-`
+`)
 }
 
 /** Answers 404 for `path` with the body its client can use; HEAD gets the headers only. */

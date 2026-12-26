@@ -8,6 +8,7 @@
  */
 
 import { timingSafeEqual } from 'node:crypto'
+import { withLookBoot } from './lookBoot.js'
 
 /** Name of the cookie holding the openvibe.network access token. */
 export const SESSION_COOKIE = 'ovg_sso'
@@ -302,8 +303,8 @@ export function sessionHandoffHtml(
     ? `localStorage.setItem('${SESSION_COOKIE}', ${jsString(token)});`
     : `localStorage.removeItem('${SESSION_COOKIE}');`
   const title = token ? 'Signing in…' : 'Signing out…'
-  return `<!doctype html><title>${title}</title><script>
+  return withLookBoot(`<!doctype html><title>${title}</title><script>
 try { ${setToken} localStorage.setItem('${SSO_HINT_COOKIE}', ${jsString(hint)}); } catch (e) {}
 location.replace(${jsString(dest)});
-</script><noscript><a href="${dest.replace(/"/g, '&quot;')}">Continue</a></noscript>`
+</script><noscript><a href="${dest.replace(/"/g, '&quot;')}">Continue</a></noscript>`)
 }

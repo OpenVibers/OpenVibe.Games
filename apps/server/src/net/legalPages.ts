@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
+import { withLookBoot } from './lookBoot.js'
 
 /**
  * GET /terms, /privacy and /dmca (plan T11 decision 6): the site answers its own legal pages with
@@ -62,7 +63,9 @@ export function legalHandler(req: NodeRequire = createRequire(import.meta.url)) 
         set: (name, value) => {
           headers[name.toLowerCase()] = value
         },
-        send: (body) => {
+        send: (raw) => {
+          // The shared page loads theme-loader.js deferred: the visitor's colours go first in its <head> (lookBoot.ts).
+          const body = withLookBoot(raw)
           res.writeHead(200, headers)
           // node:http writes no body for HEAD; the headers are the same.
           res.end(rq.method === 'HEAD' ? undefined : body)

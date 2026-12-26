@@ -35,6 +35,7 @@ import type { GamesActorLimits } from './actorLimits.js'
 import { resolveClientAddress } from './clientAddress.js'
 import { sendNotFound, type NotFoundLink } from './notFound.js'
 import { versionSharedRefs } from './sharedAssets.js'
+import { withLookBoot } from './lookBoot.js'
 import { discoveryHandler, gamesFeedHead, homeJsonLdTags, jsonLdTagsOf, type FeedWorld } from './discovery.js'
 import {
   addAgentHead,
@@ -60,6 +61,8 @@ function sendPage(
   body: string,
   headers: Record<string, string>,
 ): void {
+  // Every client-build page goes out here: the visitor's colours first in <head> (lookBoot.ts).
+  body = withLookBoot(body)
   const etag = `W/"${createHash('sha256').update(body).digest('base64url').slice(0, 22)}"`
   const known = String(req.headers['if-none-match'] ?? '').split(/,\s*/)
   if (known.includes(etag) || known.includes('*')) {
@@ -685,13 +688,13 @@ export function createHttpServer(
             'set-cookie': cookieList,
           })
           res.end(
-            failurePage({
+            withLookBoot(failurePage({
               siteName: 'OpenVibe.Games',
               title,
               text,
               retryHref: loginHref,
               backHref: next ?? home,
-            }),
+            })),
           )
         }
         /**
@@ -1022,7 +1025,7 @@ export function createHttpServer(
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-cache',
       })
-      res.end(casualPageHtml(page, casualId))
+      res.end(withLookBoot(casualPageHtml(page, casualId)))
       return
     }
     if (url === '/casual.html') {

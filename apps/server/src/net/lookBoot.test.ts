@@ -1,0 +1,308 @@
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { request, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createConsoleLogger } from '@openvibe/shared'
+import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
+import type { Db } from 'openvibe-sdk/db'
+import { chromium, type Route } from 'playwright'
+import { afterAll, beforeAll, describe, expect, it, test } from 'vitest'
+import { createAiMatchRoutes } from '../aiMatches/routes.js'
+import { ServerMetrics } from '../observability/metrics.js'
+import type { SteamCatalog } from '../steam/steamCatalog.js'
+import { createSteamRoutes } from '../steam/steamPage.js'
+import { createWorldPage } from '../worlds/worldPage.js'
+import { createHttpServer } from './httpServer.js'
+import { LOOK_BOOT, LOOK_BOOT_TAG, withLookBoot } from './lookBoot.js'
+import { handleResultPage } from './resultPage.js'
+import { sharedAssetsHandler } from './sharedAssets.js'
+import { sessionHandoffHtml } from './sso.js'
+
+/**
+ * The visitor's colours at the first paint (the owner, 12-25: openvibe.games flashed the fallback blue when he came from
+ * another site). Every page the server sends carries openvibe-shared/look-boot once, first in <head>; and a real Chrome
+ * whose scripts are all held back paints, on the second visit, the colours the first visit finished with.
+ */
+
+const log = createConsoleLogger({ app: 'test' }, 'error')
+const clientDir = join(dirname(fileURLToPath(import.meta.url)), '../../../client')
+const WORLD_ID = 'wk3j9x0a2bq'
+const MATCH_ID = '00000000-0000-4000-8000-000000000000'
+
+const world: CreatorWorld = {
+  id: WORLD_ID,
+  ownerSubject: 'usr_01J0000000000000000000000K',
+  ownerName: 'kim',
+  title: 'Moon base',
+  summary: '',
+  status: 'published',
+  revision: 'r',
+  plays: 1,
+  createdAt: 1,
+  updatedAt: 2,
+  publishedAt: 2,
+  remixedFrom: null,
+  remixes: 0,
+  view: '3d',
+  version: 0,
+} as CreatorWorld
+
+let dir: string
+let server: Server
+let port = 0
+
+interface Reply {
+  status: number
+  type: string
+  body: string
+}
+
+function send(
+  path: string,
+  opts: { host?: string | undefined; method?: string; cookie?: string } = {},
+): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: opts.method ?? 'GET',
+        headers: {
+          host: opts.host ?? 'openvibe.games',
+          accept: 'text/html',
+          ...(opts.cookie ? { cookie: opts.cookie } : {}),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            type: String(res.headers['content-type'] ?? ''),
+            body: Buffer.concat(chunks).toString('utf8'),
+          }),
+        )
+      },
+    )
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+/** Where the look boot sits: once in the page, and the first thing in <head> (or right after the doctype). */
+function bootPlace(html: string): { count: number; first: boolean } {
+  const count = html.split(LOOK_BOOT).length - 1
+  const head = /<head(?:\s[^>]*)?>/i.exec(html) ?? /^\s*<!doctype html>/i.exec(html)
+  const first = !!head && html.slice(head.index + head[0].length).startsWith(LOOK_BOOT_TAG)
+  return { count, first }
+}
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'ovg-look-'))
+  // The client's real pages, as the build copies them (Vite adds its own tags inside <head>, after the server's).
+  for (const f of readdirSync(clientDir).filter((n) => n.endsWith('.html')))
+    copyFileSync(join(clientDir, f), join(dir, f))
+  const db = { maybe: async () => null, many: async () => [] } as unknown as Db
+  const steam = createSteamRoutes({
+    catalog: {
+      lists: async () => ({ top: [], sale: [], new: [], observed_at: null }),
+    } as unknown as SteamCatalog,
+    siteUrl: 'https://openvibe.games',
+  })
+  const worldPage = createWorldPage({
+    store: {
+      get: async (id: string) => (id === WORLD_ID ? world : null),
+    } as unknown as CreatorWorldStore,
+    siteUrl: 'https://openvibe.games',
+  })
+  const aiMatches = createAiMatchRoutes(db, 'http://127.0.0.1:1')
+  const shared = sharedAssetsHandler()
+  server = createHttpServer(
+    dir,
+    new ServerMetrics(),
+    log,
+    undefined,
+    { networkAuthUrl: null },
+    undefined,
+    undefined,
+    {
+      clientId: 'games',
+      clientSecret: 'secret',
+      baseUrl: 'http://127.0.0.1:1',
+      selfUrl: 'https://openvibe.games',
+      playUrl: 'https://play.openvibe.games',
+    },
+    {
+      // main.ts's routes, in front of the HTTP layer as there.
+      handle: (req, res) =>
+        shared(req, res) ||
+        steam(req, res) ||
+        worldPage(req, res) ||
+        aiMatches(req, res) ||
+        handleResultPage(req, res, { db, networkAuthUrl: null, site: 'https://openvibe.games' }),
+    },
+  )
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  port = (server.address() as AddressInfo).port
+})
+
+afterAll(() => {
+  server.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+describe('every page the server sends paints the look first', () => {
+  it.each([
+    ['/', undefined],
+    ['/index.html', undefined],
+    ['/play', undefined],
+    ['/', 'play.openvibe.games'],
+    ['/editor', undefined],
+    ['/worlds', undefined],
+    ['/achievements', undefined],
+    ['/leaderboards', undefined],
+    ['/developers', undefined],
+    ['/play/vibe-heroes', undefined],
+    ['/no-such-page', undefined],
+    ['/terms', undefined],
+    ['/privacy', undefined],
+    ['/dmca', undefined],
+    ['/updates', undefined],
+    ['/steam', undefined],
+    [`/worlds/${WORLD_ID}`, undefined],
+    ['/result/no-such-round', undefined],
+    [`/ai-matches/${MATCH_ID}`, undefined],
+    ['/auth/logout', undefined],
+  ])('%s (%s) has it once, first in <head>', async (path, host) => {
+    const r = await send(path, { host })
+    expect(r.type).toContain('text/html')
+    expect(bootPlace(r.body)).toEqual({ count: 1, first: true })
+  })
+
+  it('the sign-in failure page too', async () => {
+    const r = await send('/auth/callback?code=c&state=not-the-state', {
+      cookie: 'ov_oauth_retry=1',
+    })
+    expect(r.status).toBe(400)
+    expect(bootPlace(r.body)).toEqual({ count: 1, first: true })
+  })
+
+  it('the sign-in hand-off page, which has no <head> tag', () => {
+    expect(bootPlace(sessionHandoffHtml('t', 'account', '/play'))).toEqual({
+      count: 1,
+      first: true,
+    })
+  })
+
+  it('every client page the build ships is one of the pages above', () => {
+    const covered = [
+      'index',
+      'play',
+      'editor',
+      'worlds',
+      'achievements',
+      'leaderboards',
+      'developers',
+      'casual',
+    ]
+    const shipped = readdirSync(clientDir)
+      .filter((n) => n.endsWith('.html'))
+      .map((n) => n.slice(0, -5))
+      .sort()
+    expect(shipped).toEqual(covered.sort())
+  })
+
+  it('a page that has it already keeps one', () => {
+    const once = withLookBoot(
+      '<!doctype html><html><head><title>x</title></head><body></body></html>',
+    )
+    expect(withLookBoot(once)).toBe(once)
+    expect(
+      withLookBoot('<!doctype html><html><head lang="en"><header></header></head></html>'),
+    ).toContain(`<head lang="en">${LOOK_BOOT_TAG}<header>`)
+  })
+})
+
+function chromePath(): string | null {
+  let bundled: string | null = null
+  try {
+    bundled = chromium.executablePath()
+  } catch {
+    bundled = null
+  }
+  for (const c of [
+    process.env.CHROME_BIN,
+    bundled,
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+  ]) {
+    if (c && existsSync(c)) return c
+  }
+  return null
+}
+const chrome = chromePath()
+const run = chrome ? test : test.skip
+
+// Run in the page (as text: this package's TypeScript has no DOM types).
+interface Look {
+  accent: string
+  bg: string
+}
+const READ_LOOK = `(() => {
+  const s = getComputedStyle(document.documentElement)
+  return { accent: s.getPropertyValue('--accent').trim(), bg: s.getPropertyValue('--bg-primary').trim() }
+})()`
+const LOADER_RAN = `'OpenVibeThemeLoader' in window`
+
+run(
+  'a second visit, every script held back, paints the colours the first visit finished with',
+  async () => {
+    const browser = await chromium.launch({ executablePath: chrome!, args: ['--no-sandbox'] })
+    try {
+      const base = `http://127.0.0.1:${port}`
+      // A dark and a light theme, both far from the pages' fallback blue (#3b82f6 on #0a0f1c).
+      for (const theme of ['sunset', 'paper']) {
+        const ctx = await browser.newContext()
+        await ctx.addCookies([{ name: 'ov_theme_id', value: theme, url: base }])
+        // Nothing leaves this machine (the Network's theme sync, fonts, analytics).
+        await ctx.route(
+          (u) => u.origin !== base,
+          (r) => r.abort(),
+        )
+        const page = await ctx.newPage()
+        for (const path of ['/', '/play', '/no-such-page']) {
+          await page.unrouteAll({ behavior: 'ignoreErrors' })
+          await page.goto(base + path, { waitUntil: 'load' })
+          await page.waitForFunction(`!!localStorage.getItem('ov_paint') && ${LOADER_RAN}`)
+          const finished = await page.evaluate<Look>(READ_LOOK)
+          expect(finished.accent).not.toBe('#3b82f6')
+          expect(finished.bg).not.toBe('')
+
+          // The second visit: every script file is held (never answered), so only what is inline in the page runs.
+          const held: Route[] = []
+          await page.route('**/*', (r) =>
+            r.request().resourceType() === 'script' ? void held.push(r) : r.fallback(),
+          )
+          await page.goto(base + path, { waitUntil: 'commit' })
+          await page.waitForFunction(`document.readyState !== 'loading'`)
+          expect(held.length).toBeGreaterThan(0)
+          expect(await page.evaluate<boolean>(LOADER_RAN)).toBe(false)
+          expect({ theme, path, ...(await page.evaluate<Look>(READ_LOOK)) }).toEqual({
+            theme,
+            path,
+            ...finished,
+          })
+        }
+        await ctx.close()
+      }
+    } finally {
+      await browser.close()
+    }
+  },
+  90_000,
+)
