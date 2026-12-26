@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { escapeHtml } from '../net/notFound.js'
+import { withLookBoot } from '../net/lookBoot.js'
 import type { SteamCatalog, SteamGame } from './steamCatalog.js'
 import { HARDWARE } from './steamCatalog.js'
 
@@ -168,7 +169,7 @@ export function createSteamRoutes(opts: { catalog: SteamCatalog; siteUrl: string
       const json = path === '/api/steam'
       const body = json
         ? JSON.stringify({ source: 'store.steampowered.com (featured lists)', checked_at: data.observed_at ? new Date(data.observed_at).toISOString() : null, top_sellers: data.top, deals: data.sale, new_releases: data.new })
-        : steamPageHtml(data, siteUrl, shell)
+        : withLookBoot(steamPageHtml(data, siteUrl, shell))
       res.writeHead(200, {
         'content-type': json ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8',
         'cache-control': 'public, max-age=300',

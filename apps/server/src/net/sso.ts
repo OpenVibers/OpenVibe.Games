@@ -8,6 +8,7 @@
  */
 
 import { timingSafeEqual } from 'node:crypto'
+import { withLookBoot } from './lookBoot.js'
 
 /** Name of the cookie holding the openvibe.network access token. */
 export const SESSION_COOKIE = 'ovg_sso'
@@ -288,6 +289,15 @@ function jsString(value: string): string {
   return JSON.stringify(value).replace(/</g, '\\u003c')
 }
 
+/** A value inside a double-quoted HTML attribute, read back exactly as it was (`&quot;` in a URL stays `&quot;`). */
+function htmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
 /**
  * The page the callback answers with: it mirrors the session into
  * localStorage (the game client reads it from there) before moving on, so a
@@ -302,8 +312,9 @@ export function sessionHandoffHtml(
     ? `localStorage.setItem('${SESSION_COOKIE}', ${jsString(token)});`
     : `localStorage.removeItem('${SESSION_COOKIE}');`
   const title = token ? 'Signing in…' : 'Signing out…'
-  return `<!doctype html><title>${title}</title><script>
+  // An explicit <head>: the look boot goes first in it (lookBoot.ts), never into the visitor's destination below.
+  return withLookBoot(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><script>
 try { ${setToken} localStorage.setItem('${SSO_HINT_COOKIE}', ${jsString(hint)}); } catch (e) {}
 location.replace(${jsString(dest)});
-</script><noscript><a href="${dest.replace(/"/g, '&quot;')}">Continue</a></noscript>`
+</script></head><body><noscript><a href="${htmlAttr(dest)}">Continue</a></noscript></body></html>`)
 }

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { CREATOR_WORLD_ID } from '@openvibe/content'
 import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
 import { escapeHtml, sendNotFound, type NotFoundLink } from '../net/notFound.js'
+import { withLookBoot } from '../net/lookBoot.js'
 import type { WorldSharing } from './sharing.js'
 
 /**
@@ -130,7 +131,7 @@ export function createWorldPage(opts: {
         sendNotFound(req, res, path, LINKS)
         return
       }
-      const body = worldPageHtml(world, siteUrl, shell, kit(), { draft: world.status !== 'published' })
+      const body = withLookBoot(worldPageHtml(world, siteUrl, shell, kit(), { draft: world.status !== 'published' }))
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': world.status === 'published' ? 'public, max-age=60' : 'no-store',

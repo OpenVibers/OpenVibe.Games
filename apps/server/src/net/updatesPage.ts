@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
+import { withLookBoot } from './lookBoot.js'
 
 /**
  * GET /updates: what shipped on openvibe.games, the network's shared update log (openvibe-shared/frame updatesBody and
@@ -33,36 +34,38 @@ export function updatesHandler(req: NodeRequire = createRequire(import.meta.url)
       { label: 'Play', href: '/play' },
       { label: 'Leaderboards', href: '/leaderboards' },
     ]
-    html = shell.page({
-      name: SITE_NAME,
-      service: 'games',
-      lang: 'en',
-      title: `${SITE_NAME} Changelog — What Shipped`,
-      siteName: SITE_NAME,
-      description: `Every change shipped on ${SITE_NAME}, newest first: new games, worlds, features and fixes, each linked to its commit.`,
-      canonical: `${SITE_URL}/updates`,
-      robots: 'index, follow',
-      // The site's icon, as on every other page (apps/client/*.html): without it the browser asks for /favicon.ico (404).
-      // The page's type: shell.page sets no font, so without these rules /updates fell back to the browser's Times New
-      // Roman (domain sweep, 2026-11-01). Zero specificity: any site rule wins.
-      head: `<link rel="icon" type="image/svg+xml" href="/favicon.svg" />\n<style>:where(body){font-family:var(--ov-font,'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif)}:where(main.page){display:block;max-width:880px;margin:0 auto;padding:24px max(16px,env(safe-area-inset-right,0px)) 56px max(16px,env(safe-area-inset-left,0px))}:where(.ov-updates h1){font-size:clamp(1.6rem,5.4vw,2.2rem);line-height:1.15;margin:0 0 10px;text-wrap:balance}</style>`,
-      navbar: {
+    html = withLookBoot(
+      shell.page({
+        name: SITE_NAME,
         service: 'games',
-        apiBase: NETWORK_URL,
-        links,
-        history: { type: 'page', title: SITE_NAME },
-      },
-      footer: {
-        service: 'games',
-        variant: 'full',
-        mount: '#ov-footer',
-        brandName: SITE_NAME,
-        updates: '/updates',
-      },
-      home: '/',
-      navLinks: links,
-      body: `<div id="navbar-mount"></div>\n<main id="main" class="page">\n${frame.updatesBody({ service: 'games', siteName: SITE_NAME })}\n</main>\n<script src="${serve.url('shipped.js')}" defer></script>`,
-    })
+        lang: 'en',
+        title: `${SITE_NAME} Changelog — What Shipped`,
+        siteName: SITE_NAME,
+        description: `Every change shipped on ${SITE_NAME}, newest first: new games, worlds, features and fixes, each linked to its commit.`,
+        canonical: `${SITE_URL}/updates`,
+        robots: 'index, follow',
+        // The site's icon, as on every other page (apps/client/*.html): without it the browser asks for /favicon.ico (404).
+        // The page's type: shell.page sets no font, so without these rules /updates fell back to the browser's Times New
+        // Roman (domain sweep, 2026-11-01). Zero specificity: any site rule wins.
+        head: `<link rel="icon" type="image/svg+xml" href="/favicon.svg" />\n<style>:where(body){font-family:var(--ov-font,'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif)}:where(main.page){display:block;max-width:880px;margin:0 auto;padding:24px max(16px,env(safe-area-inset-right,0px)) 56px max(16px,env(safe-area-inset-left,0px))}:where(.ov-updates h1){font-size:clamp(1.6rem,5.4vw,2.2rem);line-height:1.15;margin:0 0 10px;text-wrap:balance}</style>`,
+        navbar: {
+          service: 'games',
+          apiBase: NETWORK_URL,
+          links,
+          history: { type: 'page', title: SITE_NAME },
+        },
+        footer: {
+          service: 'games',
+          variant: 'full',
+          mount: '#ov-footer',
+          brandName: SITE_NAME,
+          updates: '/updates',
+        },
+        home: '/',
+        navLinks: links,
+        body: `<div id="navbar-mount"></div>\n<main id="main" class="page">\n${frame.updatesBody({ service: 'games', siteName: SITE_NAME })}\n</main>\n<script src="${serve.url('shipped.js')}" defer></script>`,
+      }),
+    )
     return html
   }
   return (rq: IncomingMessage, res: ServerResponse): boolean => {
