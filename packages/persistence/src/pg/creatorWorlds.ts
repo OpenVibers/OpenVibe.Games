@@ -197,7 +197,11 @@ export interface CreatorWorldStore {
   saveScripts(id: string, scripts: unknown[], now: number): Promise<CreatorWorld | null>
   countByOwner(ownerSubject: string): Promise<number>
   listByOwner(ownerSubject: string): Promise<CreatorWorld[]>
-  /** Published worlds, newest first. */
+  /**
+   * Published worlds that are listed, newest first: a world whose share row (migration 0021) is narrowed to Anyone with
+   * the link, Specific people or Only me stays out (the Share sheet leaves the status published). A world with no share
+   * row is Everyone, as the sheet registers a published one.
+   */
   listPublished(limit: number, offset: number): Promise<CreatorWorld[]>
   /**
    * Replaces the map when `ifMatch` is the stored revision (or absent). Answers the new world, 'conflict' when the
@@ -317,7 +321,12 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
     },
     async listPublished(limit, offset) {
       const rows = await db.many<Row>(sql`
-        SELECT ${COLUMNS} FROM creator_worlds WHERE status = 'published'
+        SELECT ${COLUMNS} FROM creator_worlds w WHERE w.status = 'published'
+          AND NOT EXISTS (
+            SELECT 1 FROM shares s
+             WHERE s.service = 'games' AND s.kind = 'world' AND s.resource_id = w.id COLLATE "C"
+               AND s.audience <> 'public'
+          )
         ORDER BY published_at DESC, id LIMIT ${limit} OFFSET ${offset}
       `)
       return rows.map(fromRow)

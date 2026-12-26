@@ -396,11 +396,15 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
     if (remix && method === 'POST') {
       const user = await signedIn(req)
       if (!(await opts.limits.worldWrite(req, res, `world:${user.subjectId}`))) return
-      const source = await opts.store.get(remix[1] ?? '')
+      // Another's world is remixed only while it is published and the caller may read it (the same gate as its map:
+      // open to anyone, or narrowed to Specific people and they are listed, on its team, or staff): a remix copies its
+      // map. A draft or a hidden world stays its owner's to copy.
+      const source = await visible(remix[1] ?? '', user).catch((err: unknown) => {
+        if (err instanceof RouteError) return null
+        throw err
+      })
       const own = !!source && source.ownerSubject === user.subjectId
-      // Another's world is remixed only while it is published and open to anyone: a remix copies its map.
-      if (!source || (!own && (source.status !== 'published' || !(await openToAnyone(source)))))
-        fail(404, 'not_found')
+      if (!source || (!own && source.status !== 'published')) fail(404, 'not_found')
       if ((await opts.store.countByOwner(user.subjectId)) >= opts.perPerson)
         fail(409, 'world_limit', {
           detail: `You can keep ${opts.perPerson} worlds. Delete one to make another.`,

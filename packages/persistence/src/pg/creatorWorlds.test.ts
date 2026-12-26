@@ -32,6 +32,47 @@ const MAP = {
 }
 
 describe('creator worlds store', () => {
+  it('lists a published world only while its share row (if any) is Everyone', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const make = async (title: string) => {
+      const w = await store.create({
+        ownerSubject: KIM,
+        ownerName: 'kim',
+        title,
+        summary: '',
+        map: MAP,
+        now: 1000,
+      })
+      await store.update(w.id, { status: 'published' }, 2000)
+      return w.id
+    }
+    const open = await make('Open')
+    const unregistered = await make('No row')
+    const narrowed = await make('Narrowed')
+    const owner = JSON.stringify({ type: 'user', id: KIM })
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $3::jsonb, 'public'), ('games', 'world', $2, $3::jsonb, 'private')`,
+      [open, narrowed, owner],
+    )
+    const ids = async () => (await store.listPublished(10, 0)).map((w) => w.id).sort()
+    expect(await ids()).toEqual([open, unregistered].sort())
+    for (const audience of ['people', 'link']) {
+      await db.exec(`UPDATE shares SET audience = $2 WHERE resource_id = $1`, [narrowed, audience])
+      expect(await ids()).toEqual([open, unregistered].sort())
+    }
+    await db.exec(`UPDATE shares SET audience = 'public' WHERE resource_id = $1`, [narrowed])
+    expect(await ids()).toEqual([open, unregistered, narrowed].sort())
+    // A share row of another service or kind with the same id does not narrow it.
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'asset', $1, $2::jsonb, 'private')`,
+      [unregistered, owner],
+    )
+    expect(await ids()).toEqual([open, unregistered, narrowed].sort())
+  })
+
   it('creates, lists, saves with If-Match, publishes once and removes the world with its place', async () => {
     const db = await openTestDb()
     const store = createCreatorWorldStore(db)

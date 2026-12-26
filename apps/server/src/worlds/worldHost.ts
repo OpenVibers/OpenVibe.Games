@@ -43,6 +43,8 @@ interface Running {
 /**
  * Who may join a world that is not open to anyone (a draft, or a published world `narrowed` on its Share sheet to Only me
  * or Specific people): its owner, its team, the people its owner shared it with, and staff. A hidden world is staff's.
+ * Staff is the routes' read gate (worldRoutes.ts isStaff: owners, admins and moderators), so whoever staff may read
+ * (its page, its map) may also join it.
  */
 export function mayJoin(
   world: CreatorWorld,
@@ -55,7 +57,7 @@ export function mayJoin(
   if (!identity || !('subject' in identity)) return false
   // A draft is its builders': its owner and its team (migration 0015).
   if (identity.subject === world.ownerSubject || onTeam) return world.status !== 'hidden'
-  return identity.rank === 'owner' || identity.rank === 'admin'
+  return identity.rank === 'owner' || identity.rank === 'admin' || identity.rank === 'moderator'
 }
 
 /**

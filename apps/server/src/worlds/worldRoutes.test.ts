@@ -142,6 +142,12 @@ async function setup(perPerson = 2, sharingOf?: unknown) {
   return { call, calls, store, db }
 }
 
+/** The views ref of world `id` in a list, or 'not listed' when the list leaves it out. */
+const listed = (worlds: Record<string, unknown>[] | undefined, id: string): unknown => {
+  const found = worlds?.find((w) => w.id === id)
+  return found ? found.views_ref : 'not listed'
+}
+
 describe('/api/worlds', () => {
   it('nominates only a committed public world and real public metadata changes', async () => {
     const { call, calls, store } = await setup()
@@ -211,7 +217,8 @@ describe('/api/worlds', () => {
     expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
     const ref = `games:world:${id}`
     const refs = async () => ({
-      list: (await call('GET', '/api/worlds')).body.worlds?.[0]?.views_ref,
+      // Narrowed, it is out of the public list altogether (title and owner included).
+      list: listed((await call('GET', '/api/worlds')).body.worlds, id),
       guest: await (async () => {
         const got = await call('GET', `/api/worlds/${id}`)
         // Narrowed, it is not the guest's to read at all.
@@ -225,7 +232,7 @@ describe('/api/worlds', () => {
     if (!owner) throw new Error('no owner viewer')
     await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'private' })
     expect((await store.get(id))?.status).toBe('published')
-    expect(await refs()).toEqual({ list: null, guest: 'not found', own: null })
+    expect(await refs()).toEqual({ list: 'not listed', guest: 'not found', own: null })
     // Everyone again: counted again.
     await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'public' })
     expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
@@ -238,7 +245,8 @@ describe('/api/worlds', () => {
     expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
     const ref = `games:world:${id}`
     const refs = async () => ({
-      list: (await call('GET', '/api/worlds')).body.worlds?.[0]?.views_ref,
+      // Narrowed, it is out of the public list altogether (title and owner included).
+      list: listed((await call('GET', '/api/worlds')).body.worlds, id),
       guest: await (async () => {
         const got = await call('GET', `/api/worlds/${id}`)
         // Narrowed, it is not the guest's to read at all.
@@ -253,7 +261,7 @@ describe('/api/worlds', () => {
        VALUES ('games', 'world', $1, $2::jsonb, 'private')`,
       [id, JSON.stringify({ type: 'user', id: KIM })],
     )
-    expect(await refs()).toEqual({ list: null, guest: 'not found', own: null })
+    expect(await refs()).toEqual({ list: 'not listed', guest: 'not found', own: null })
     await db.exec(`UPDATE shares SET audience = 'public' WHERE resource_id = $1`, [id])
     expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
   })
@@ -286,6 +294,62 @@ describe('/api/worlds', () => {
     await db.exec(`UPDATE shares SET audience = 'link' WHERE resource_id = $1`, [id])
     expect((await call('GET', `/api/worlds/${id}/map`)).status).toBe(200)
     expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(201)
+  })
+
+  it('lists a published world for a guest only while its audience is Everyone: no title or owner once narrowed', async () => {
+    const { call, db } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Secret moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    const seen = async () => {
+      const body = JSON.stringify((await call('GET', '/api/worlds')).body)
+      return body.includes(id) || body.includes('Secret moon') || body.includes('"owner":"kim"')
+    }
+    expect(await seen()).toBe(true)
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $2::jsonb, 'private')`,
+      [id, JSON.stringify({ type: 'user', id: KIM })],
+    )
+    for (const audience of ['private', 'people', 'link']) {
+      await db.exec(`UPDATE shares SET audience = $2 WHERE resource_id = $1`, [id, audience])
+      expect({ audience, seen: await seen() }).toEqual({ audience, seen: false })
+    }
+    await db.exec(`UPDATE shares SET audience = 'public' WHERE resource_id = $1`, [id])
+    expect(await seen()).toBe(true)
+  })
+
+  it('lets a listed recipient remix a published world narrowed to Specific people, and nobody else on it', async () => {
+    const people = new Set([LEE])
+    const sharing = {
+      canView: async (user: NetworkUser | null, _id: string) => !!user?.subjectId && people.has(user.subjectId),
+      register: async () => {},
+      syncFromStatus: async () => {},
+    }
+    const { call, db } = await setup(2, sharing)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $2::jsonb, 'people')`,
+      [id, JSON.stringify({ type: 'user', id: KIM })],
+    )
+    // The page's "Remix it" for someone on the list: the same gate as its map.
+    expect((await call('GET', `/api/worlds/${id}/map`, 'lee')).status).toBe(200)
+    const remix = await call('POST', `/api/worlds/${id}/remix`, 'lee')
+    expect(remix.status).toBe(201)
+    expect(remix.body).toMatchObject({ owner: 'lee', remixed_from: { id } })
+    // Taken off the list, lee gets the missing answer; without an account, the sign-in one.
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'sam')).status).toBe(401)
+    people.delete(LEE)
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(404)
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'guest')).status).toBe(401)
+    // A draft shared with them is theirs to try, not to copy; a hidden world is nobody's to copy.
+    people.add(LEE)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })).status).toBe(200)
+    expect((await call('GET', `/api/worlds/${id}/map`, 'lee')).status).toBe(200)
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'lee')).status).toBe(404)
+    // The owner still remixes their own draft.
+    expect((await call('POST', `/api/worlds/${id}/remix`, 'kim')).status).toBe(201)
   })
 
   it('cleans titles: trimmed, control characters out, length capped', () => {

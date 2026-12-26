@@ -79,6 +79,12 @@ it('lets only those a draft admits join a published world its owner narrowed to 
     false,
   ])
   expect(mayJoin(published, lee, true, true)).toBe(true)
+  // A moderator passes the routes' staff read gate (worldRoutes.ts isStaff), so joins what it reads: a narrowed world,
+  // a draft and a hidden one, as an admin does.
+  const moderator = as({ subject: LEE, rank: 'moderator', authIat: null })
+  expect(mayJoin(published, moderator, false, true)).toBe(true)
+  expect(mayJoin({ ...published, status: 'draft' }, moderator)).toBe(true)
+  expect(mayJoin({ ...published, status: 'hidden' }, moderator)).toBe(true)
 
   // The host reads the stored audience on each join; a refused join never reads the map.
   let audience: 'public' | 'link' | 'people' | 'private' | 'down' = 'private'
@@ -110,6 +116,7 @@ it('lets only those a draft admits join a published world its owner narrowed to 
   expect(await join(guest)).toBe(false)
   expect(await join(lee)).toBe(false)
   expect(await join(kim)).toBe(true)
+  expect(await join(moderator)).toBe(true)
   audience = 'people'
   expect(await join(guest)).toBe(false)
   expect(await join(lee)).toBe(true)
