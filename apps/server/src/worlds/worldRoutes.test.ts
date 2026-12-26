@@ -11,6 +11,7 @@ import { createGamesActorLimits } from '../net/actorLimits.js'
 import type { NetworkUser } from '../net/networkAuth.js'
 import { cleanText, createWorldRoutes, parseIfMatch } from './worldRoutes.js'
 import { createWorldSharing } from './sharing.js'
+import { createWorldAudiences } from './views.js'
 
 const { validate } = createRequire(import.meta.url)('openvibe-contracts') as {
   validate(id: string, v: unknown): { valid: boolean; errors?: unknown }
@@ -35,7 +36,10 @@ afterEach(async () => {
 type TestDb = Awaited<ReturnType<typeof openTestDb>>
 type TestStore = ReturnType<typeof createCreatorWorldStore>
 
-/** `sharing`: a fake, or one built on the test's own database and store (worlds/sharing.ts). */
+/**
+ * `sharing`: a fake, or one built on the test's own database and store (worlds/sharing.ts). The stored audiences are
+ * read from that database as main.ts does (worlds/views.ts), with or without sharing.
+ */
 async function setup(perPerson = 2, sharingOf?: unknown) {
   const db = await openTestDb()
   const store = createCreatorWorldStore(db)
@@ -75,6 +79,7 @@ async function setup(perPerson = 2, sharingOf?: unknown) {
     log: createConsoleLogger({ app: 'world-routes-test' }, 'error'),
     perPerson,
     ...(sharing ? { sharing: sharing as never } : {}),
+    audiences: createWorldAudiences(db),
     indexNow: {
       siteUrl: 'https://openvibe.games',
       client: {
@@ -134,7 +139,7 @@ async function setup(perPerson = 2, sharingOf?: unknown) {
       },
     }
   }
-  return { call, calls, store }
+  return { call, calls, store, db }
 }
 
 describe('/api/worlds', () => {
@@ -219,6 +224,29 @@ describe('/api/worlds', () => {
     expect(await refs()).toEqual({ list: null, guest: null, own: null })
     // Everyone again: counted again.
     await sharing!.shares.update(owner, { service: 'games', kind: 'world', id }, { audience: 'public' })
+    expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
+  })
+
+  it("names no views ref for an owner's Only me world after a restart without the platform (sharing off)", async () => {
+    // No OV_OAUTH_CLIENT_SECRET: no sharing client, but the owner's share row is still in the database.
+    const { call, db } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(200)
+    const ref = `games:world:${id}`
+    const refs = async () => ({
+      list: (await call('GET', '/api/worlds')).body.worlds?.[0]?.views_ref,
+      guest: (await call('GET', `/api/worlds/${id}`)).body.views_ref,
+      own: (await call('GET', '/api/worlds/mine', 'kim')).body.worlds?.[0]?.views_ref,
+    })
+    // No row yet: the status is the audience.
+    expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', $1, $2::jsonb, 'private')`,
+      [id, JSON.stringify({ type: 'user', id: KIM })],
+    )
+    expect(await refs()).toEqual({ list: null, guest: null, own: null })
+    await db.exec(`UPDATE shares SET audience = 'public' WHERE resource_id = $1`, [id])
     expect(await refs()).toEqual({ list: ref, guest: ref, own: ref })
   })
 

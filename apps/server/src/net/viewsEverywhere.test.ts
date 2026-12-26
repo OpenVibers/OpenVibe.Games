@@ -6,10 +6,17 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
-import { gatherHome, renderHome, type HomeData, type HomeSources } from './portalHome.js'
+import {
+  createPortalHome,
+  gatherHome,
+  renderHome,
+  type HomeData,
+  type HomeSources,
+} from './portalHome.js'
 import { createWorldPage, worldPageHtml } from '../worlds/worldPage.js'
 import type { WorldSharing } from '../worlds/sharing.js'
-import { everyonesWorlds, worldViewRef } from '../worlds/views.js'
+import { createWorldAudiences, everyonesWorlds, worldViewRef } from '../worlds/views.js'
+import { openTestDb } from '@openvibe/persistence/testing'
 
 /**
  * Views on everything (the owner, 12-25: "add the views feature to everything else … so we can see how many
@@ -119,8 +126,9 @@ describe("a creator world's views ref", () => {
     expect(asked).toEqual([['wpublic0001', 'wonlyme0001']])
     const down = { publicIds: async () => Promise.reject(new Error('database down')) }
     expect([...(await everyonesWorlds(worlds, down))]).toEqual([])
-    // No platform, no share rows: the status is the audience.
-    expect([...(await everyonesWorlds(worlds, null))]).toEqual(['wpublic0001', 'wonlyme0001'])
+    // No reader, no known audiences: nothing is counted (a published status alone never makes a world public).
+    expect([...(await everyonesWorlds(worlds, null))]).toEqual([])
+    expect([...(await everyonesWorlds(worlds))]).toEqual([])
   })
 })
 
@@ -188,6 +196,49 @@ describe('the home page world cards', () => {
   })
 })
 
+describe('the home page cache', () => {
+  const homeSrc = (worlds: CreatorWorld[], everyone: () => string[] | 'down'): HomeSources => ({
+    online: () => ({ scraplandia: 0, salvageRush: 0, worlds: 0 }),
+    titles: async () => [],
+    board: async () => [],
+    heroes: async () => [],
+    worlds: async () => worlds,
+    everyone: async (ws) => {
+      const ids = everyone()
+      if (ids === 'down') throw new Error('database down')
+      return new Set(ws.map((w) => w.id).filter((id) => ids.includes(id)))
+    },
+    steam: async () => ({ top: [], sale: [], new: [], observed_at: null }) as never,
+  })
+  const REF = 'data-ov-view="games:world:wpublic0001"'
+
+  it("drops a card's ref the moment its owner sets Only me, in the fresh copy and the old one served while it rebuilds", async () => {
+    let now = 1_000_000
+    let everyone: string[] | 'down' = ['wpublic0001']
+    const home = createPortalHome(
+      homeSrc([world('wpublic0001', 'published')], () => everyone),
+      {
+        now: () => now,
+      },
+    )
+    expect((await home()).sections).toContain(REF)
+    // Only me, one second later: the cached build is a few seconds old and still fresh.
+    everyone = []
+    now += 1_000
+    const soon = (await home()).sections
+    expect(soon).toContain('/worlds/wpublic0001')
+    expect(soon).not.toContain(REF)
+    // Ten minutes later the first request gets the old build while a new one runs: it carries no ref either.
+    now += 600_000
+    expect((await home()).sections).not.toContain(REF)
+    // Everyone again: counted again; a read that fails names none.
+    everyone = ['wpublic0001']
+    expect((await home()).sections).toContain(REF)
+    everyone = 'down'
+    expect((await home()).sections).not.toContain(REF)
+  })
+})
+
 describe("a creator world's page", () => {
   it('counts a published world as opened and shows its views with the visits', () => {
     const html = worldPageHtml(
@@ -247,27 +298,22 @@ describe('GET /worlds/<id>', () => {
     server = null
   })
 
-  /** The page as a signed-out visitor gets it, beside share rows that give Everyone only `everyone`. */
-  async function page(id: string, everyone: string[] | 'down'): Promise<string> {
-    const worlds = new Map([
-      ['wpublic0001', world('wpublic0001', 'published')],
-      ['wonlyme0001', world('wonlyme0001', 'published')],
-    ])
-    const sharing = {
-      publicIds: async (ws: readonly Pick<CreatorWorld, 'id'>[]) => {
-        if (everyone === 'down') throw new Error('database down')
-        return new Set(ws.map((w) => w.id).filter((w) => everyone.includes(w)))
-      },
-      viewerFromRequest: async () => null,
-      canView: async () => false,
-    } as unknown as WorldSharing
-    const handler = createWorldPage({
-      store: {
-        get: async (wid: string) => worlds.get(wid) ?? null,
-      } as unknown as CreatorWorldStore,
-      siteUrl: 'https://openvibe.games',
-      sharing,
-    })
+  const worlds = new Map([
+    ['wpublic0001', world('wpublic0001', 'published')],
+    ['wonlyme0001', world('wonlyme0001', 'published')],
+    ['wpeople0001', world('wpeople0001', 'published')],
+    ['wbylink0001', world('wbylink0001', 'published')],
+  ])
+  const store = {
+    get: async (wid: string) => worlds.get(wid) ?? null,
+  } as unknown as CreatorWorldStore
+
+  /** Serves the page once with `opts` (createWorldPage's) and returns what the visitor got. */
+  async function serve(
+    id: string,
+    opts: Partial<Parameters<typeof createWorldPage>[0]>,
+  ): Promise<{ status: number; cache: string | null; html: string }> {
+    const handler = createWorldPage({ store, siteUrl: 'https://openvibe.games', ...opts })
     server = createServer((req, res) => {
       if (!handler(req, res)) {
         res.writeHead(404)
@@ -278,28 +324,107 @@ describe('GET /worlds/<id>', () => {
     const resp = await fetch(
       `http://127.0.0.1:${(server.address() as AddressInfo).port}/worlds/${id}`,
     )
-    expect(resp.status).toBe(200)
-    const html = await resp.text()
+    const out = {
+      status: resp.status,
+      cache: resp.headers.get('cache-control'),
+      html: await resp.text(),
+    }
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()))
     server = null
-    return html
+    return out
   }
 
-  it("opens a world that is everyone's for a signed-out visitor", async () => {
-    expect(await page('wpublic0001', ['wpublic0001'])).toContain(
-      'data-ov-view-open="games:world:wpublic0001"',
-    )
+  /** Share rows: these worlds' audiences (or a read that fails), and who is signed in and on the list. */
+  function sharing(
+    audiences: Record<string, 'public' | 'link' | 'people' | 'private'> | 'down',
+    viewer: { listed: boolean } | null = null,
+  ): WorldSharing {
+    return {
+      audienceOf: async (w: Pick<CreatorWorld, 'id'> | null) => {
+        if (audiences === 'down') throw new Error('database down')
+        return (w && audiences[w.id]) ?? 'private'
+      },
+      publicIds: async () => {
+        throw new Error('the page reads one audience')
+      },
+      viewerFromRequest: async () =>
+        viewer
+          ? { subject: { type: 'user', id: 'usr_01J0000000000000000000000K' }, staff: false }
+          : null,
+      canView: async () => !!viewer?.listed,
+    } as unknown as WorldSharing
+  }
+  const rows = {
+    wpublic0001: 'public',
+    wonlyme0001: 'private',
+    wpeople0001: 'people',
+    wbylink0001: 'link',
+  } as const
+
+  it("opens a world that is everyone's for a signed-out visitor, and lets no cache keep a copy", async () => {
+    const got = await serve('wpublic0001', { sharing: sharing(rows) })
+    expect(got.status).toBe(200)
+    expect(got.html).toContain('data-ov-view-open="games:world:wpublic0001"')
+    // A cache asks again every time, so an Only me set a second later is not replayed for a minute.
+    expect(got.cache).toBe('no-cache')
   })
 
-  it('sends Media no open and shows no count for a published world its owner set to Only me', async () => {
-    for (const html of [
-      await page('wonlyme0001', ['wpublic0001']),
-      await page('wpublic0001', 'down'),
-    ]) {
-      expect(html).not.toContain('data-ov-view')
-      expect(html).not.toContain('views-open.js')
-      expect(html).not.toContain('ov-views.js')
+  it('gives a signed-out visitor, or one not on its list, the 404 for a published world set to Only me or Specific people', async () => {
+    for (const id of ['wonlyme0001', 'wpeople0001']) {
+      for (const viewer of [null, { listed: false }]) {
+        const got = await serve(id, { sharing: sharing(rows, viewer) })
+        expect(got.status).toBe(404)
+        expect(got.html).not.toContain('data-ov-view')
+        expect(got.html).not.toContain(`World ${id}`)
+      }
     }
+  })
+
+  it('shows such a world to its owner or the people on its list, uncounted, out of Search and never stored', async () => {
+    for (const id of ['wonlyme0001', 'wpeople0001']) {
+      const got = await serve(id, { sharing: sharing(rows, { listed: true }) })
+      expect(got.status).toBe(200)
+      expect(got.cache).toBe('private, no-store')
+      expect(got.html).toContain(`World ${id}`)
+      expect(got.html).toContain('noindex')
+      expect(got.html).not.toContain('data-ov-view')
+      expect(got.html).not.toContain('views-open.js')
+    }
+  })
+
+  it('opens a world shared by link for anyone, without counting it', async () => {
+    const got = await serve('wbylink0001', { sharing: sharing(rows) })
+    expect(got.status).toBe(200)
+    expect(got.html).not.toContain('data-ov-view')
+    expect(got.html).not.toContain('ov-views.js')
+  })
+
+  it('serves nothing when the audience cannot be read', async () => {
+    const got = await serve('wpublic0001', { sharing: sharing('down') })
+    expect(got.status).toBe(503)
+    expect(got.html).not.toContain('data-ov-view')
+  })
+
+  it("keeps the owner's stored Only me after a restart without the platform (no sharing client)", async () => {
+    const db = await openTestDb()
+    await db.exec(
+      `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+       VALUES ('games', 'world', 'wonlyme0001', $1::jsonb, 'private')
+       ON CONFLICT (service, kind, resource_id) DO UPDATE SET audience = 'private'`,
+      [JSON.stringify({ type: 'user', id: 'usr_01J0000000000000000000000K' })],
+    )
+    const audiences = createWorldAudiences(db)
+    expect(await audiences.audienceOf(worlds.get('wonlyme0001') ?? null)).toBe('private')
+    expect([...(await everyonesWorlds([...worlds.values()], audiences))]).not.toContain(
+      'wonlyme0001',
+    )
+    const narrowed = await serve('wonlyme0001', { audiences })
+    expect(narrowed.status).toBe(404)
+    expect(narrowed.html).not.toContain('data-ov-view')
+    // A world with no row keeps its status as its audience.
+    const open = await serve('wpublic0001', { audiences })
+    expect(open.status).toBe(200)
+    expect(open.html).toContain('data-ov-view-open="games:world:wpublic0001"')
   })
 })
 

@@ -31,7 +31,7 @@ import type { SharedIndexNow } from '../net/indexnow.js'
 import type { NetworkUser } from '../net/networkAuth.js'
 import type { WorldSearchIndex } from './searchIndex.js'
 import type { WorldSharing } from './sharing.js'
-import { everyonesWorlds, worldViewRef } from './views.js'
+import { everyonesWorlds, worldViewRef, type WorldAudiences } from './views.js'
 
 /**
  * /api/worlds: creator worlds (migration 0010). Anyone reads the published list and plays a published world; a
@@ -86,6 +86,11 @@ export interface WorldRouteOptions {
   indexNow?: { siteUrl: string; client: Pick<SharedIndexNow, 'enabled' | 'pingSoon'> }
   /** The share.v1 row next to each world (worlds/sharing.ts): a draft's Specific-people list, and the one check. */
   sharing?: WorldSharing
+  /**
+   * The stored share audiences (worlds/views.ts createWorldAudiences), read even when sharing is off: a world's views ref
+   * needs its audience to be Everyone. Left out, `sharing`'s read; with neither, no world carries a ref.
+   */
+  audiences?: Pick<WorldAudiences, 'publicIds'>
   /** Whether worlds' scripts run here (GAMES_CREATOR_SCRIPTS); they are kept either way. */
   scriptsRun?: boolean
   now?: () => number
@@ -230,8 +235,9 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
   const now = opts.now ?? Date.now
   const online = (id: string): number => opts.host.online().get(id) ?? 0
   /** Whether this world is everyone's now: published and its share audience Everyone (views.ts). */
+  const audiences = opts.audiences ?? opts.sharing ?? null
   const everyoneOf = async (world: CreatorWorld): Promise<boolean> =>
-    (await everyonesWorlds([world], opts.sharing)).has(world.id)
+    (await everyonesWorlds([world], audiences)).has(world.id)
   /** Runs a change with its events in one transaction (or without events when the outbox is off). */
   const withEvents = <T>(
     fn: (enqueue: (event: EventInput) => Promise<void>, t: Tx | null) => Promise<T>,
@@ -319,7 +325,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       if (!Number.isSafeInteger(page) || page < 1 || page > 1000) fail(400, 'invalid_query')
       const rows = await opts.store.listPublished(PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
       const shown = rows.slice(0, PAGE_SIZE)
-      const everyone = await everyonesWorlds(shown, opts.sharing)
+      const everyone = await everyonesWorlds(shown, audiences)
       send(res, 200, {
         worlds: shown.map((w) => publicView(w, online(w.id), everyone.has(w.id))),
         page,
@@ -332,7 +338,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const user = await signedIn(req)
       const worlds = await opts.store.listByOwner(user.subjectId)
       const team = await opts.store.listByMember(user.subjectId)
-      const everyone = await everyonesWorlds([...worlds, ...team], opts.sharing)
+      const everyone = await everyonesWorlds([...worlds, ...team], audiences)
       send(res, 200, {
         worlds: worlds.map((w) => ownerView(w, online(w.id), everyone.has(w.id))),
         // Worlds on someone else's team: edit and try them; their owner publishes, renames and deletes.

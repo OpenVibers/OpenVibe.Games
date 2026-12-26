@@ -7,6 +7,7 @@ import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
 import type { Logger } from '@openvibe/shared'
 import type { NetworkUser } from '../net/networkAuth.js'
 import { viewerAccountKey } from '../net/viewer.js'
+import { createWorldAudiences } from './views.js'
 
 /**
  * Sharing for creator worlds (design 2026-11-06, VISIBILITY-EVERYWHERE step 5; openvibe-sdk/share).
@@ -46,7 +47,7 @@ export interface WorldSharing {
   canView(user: NetworkUser | null, id: string): Promise<boolean>
   canEdit(user: NetworkUser | null, id: string): Promise<boolean>
   /** The world's audience: its share row, else published → public and draft/hidden → private. */
-  audienceOf(world: CreatorWorld | null): Promise<'public' | 'link' | 'people' | 'private'>
+  audienceOf(world: Pick<CreatorWorld, 'id' | 'status'> | null): Promise<'public' | 'link' | 'people' | 'private'>
   /** The ids among these worlds whose audience is Everyone (audienceOf for each, in one read). */
   publicIds(worlds: readonly Pick<CreatorWorld, 'id' | 'status'>[]): Promise<Set<string>>
   /** Register a world that has no share row yet (a legacy world, or one created before its sheet opened). */
@@ -64,7 +65,6 @@ const subjectOf = (value: string | null | undefined) =>
 
 export function createWorldSharing(opts: WorldSharingOptions): WorldSharing {
   const { db, store, log } = opts
-  const audiences: string[] = [...AUDIENCES]
 
   const shares = createShares({
     db,
@@ -89,30 +89,10 @@ export function createWorldSharing(opts: WorldSharingOptions): WorldSharing {
     return await db.maybe('SELECT audience FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', [SERVICE, KIND, String(id)])
   }
 
-  async function audienceOf(world: CreatorWorld | null): Promise<'public' | 'link' | 'people' | 'private'> {
-    if (!world) return 'private'
-    const row = await shareOf(world.id)
-    if (row && audiences.includes(row.audience)) return row.audience as 'public' | 'link' | 'people' | 'private'
-    return world.status === 'published' ? 'public' : 'private'
-  }
-
-  async function publicIds(worlds: readonly Pick<CreatorWorld, 'id' | 'status'>[]): Promise<Set<string>> {
-    if (!worlds.length) return new Set()
-    const rows = await db.many<{ resource_id: string; audience: string }>(
-      'SELECT resource_id, audience FROM shares WHERE service = $1 AND kind = $2 AND resource_id = ANY($3::text[])',
-      [SERVICE, KIND, worlds.map((w) => String(w.id))],
-    )
-    const row = new Map(rows.map((r) => [String(r.resource_id), r.audience]))
-    const out = new Set<string>()
-    for (const world of worlds) {
-      const audience = row.get(String(world.id))
-      const effective = audience !== undefined && audiences.includes(audience)
-        ? audience
-        : world.status === 'published' ? 'public' : 'private'
-      if (effective === 'public') out.add(world.id)
-    }
-    return out
-  }
+  // The audience reads are the stored rows' (worlds/views.ts), the same ones a restart without the platform reads.
+  const stored = createWorldAudiences(db)
+  const audienceOf = stored.audienceOf
+  const publicIds = stored.publicIds
 
   async function ensure(id: string): Promise<void> {
     if (await shareOf(id)) return

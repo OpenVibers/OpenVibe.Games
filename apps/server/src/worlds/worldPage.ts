@@ -5,14 +5,15 @@ import type { CreatorWorld, CreatorWorldStore } from '@openvibe/persistence'
 import { escapeHtml, sendNotFound, type NotFoundLink } from '../net/notFound.js'
 import { withLookBoot } from '../net/lookBoot.js'
 import type { WorldSharing } from './sharing.js'
-import { everyonesWorlds, worldViewRef, type WorldAudience } from './views.js'
+import { worldViewRef, type WorldAudience, type WorldAudiences } from './views.js'
 import { versionSharedRefs } from '../net/sharedAssets.js'
 
 /**
  * GET /worlds/<id>: a creator world's own page inside the OpenVibe Frame (openvibe-shared/shell), the page
  * OpenVibe.Search links to and the link a creator shares: its title, who made it, their summary, how many have
- * visited, and the button that opens it in /play. A published world is everyone's; a draft is its owner's, its
- * team's and the people the owner shared it with (share.v1 `people`), who may read the page and join to test it.
+ * visited, and the button that opens it in /play. A published world whose Share sheet says Everyone or Anyone with the
+ * link is anyone's; a draft, or a published world its owner narrowed to Only me or Specific people, is only for a
+ * signed-in viewer the share row admits (its owner, the people on its list), who may read the page and join to test it.
  * Anyone else gets the real 404 the page has always given a draft.
  */
 interface Shell {
@@ -128,12 +129,19 @@ export function createWorldPage(opts: {
   siteUrl: string
   /** The share.v1 row: a draft's Specific-people list, and the one check (worlds/sharing.ts). */
   sharing?: WorldSharing
+  /**
+   * The stored share audiences (worlds/views.ts createWorldAudiences), read even when sharing is off, so an owner's
+   * Only me holds after a restart without the platform. Left out, `sharing`'s read; with neither (no share rows at all)
+   * a published world is everyone's.
+   */
+  audiences?: Pick<WorldAudiences, 'audienceOf'>
   /** The Network's auth base, to read the signed-in person from the ovg_sso cookie. */
   networkAuthUrl?: string | null
   require?: NodeRequire
 }) {
   const shell = (opts.require ?? createRequire(import.meta.url))('openvibe-shared/shell') as Shell
   const siteUrl = opts.siteUrl.replace(/\/+$/, '')
+  const audiences = opts.audiences ?? opts.sharing ?? null
   return (req: IncomingMessage, res: ServerResponse): boolean => {
     const path = (req.url ?? '/').split('?')[0] ?? '/'
     const match = /^\/worlds\/([^/]+)$/.exec(path)
@@ -141,25 +149,34 @@ export function createWorldPage(opts: {
     const id = match[1] ?? ''
     void (async () => {
       const world = CREATOR_WORLD_ID.test(id) ? await opts.store.get(id) : null
-      const viewer = world && world.status !== 'published' && opts.sharing
-        ? await opts.sharing.viewerFromRequest(req, opts.networkAuthUrl ?? null).catch(() => null)
-        : null
-      const draftView = !!world && world.status === 'draft' && !!viewer && !!opts.sharing &&
-        await opts.sharing.canView({ subjectId: viewer.subject.id, name: '', rank: null, id: '' }, world.id).catch(() => false)
-      if (!world || (world.status !== 'published' && !draftView)) {
+      // The audience now, read on every request (a failed read is the 503 below, never the page).
+      const audience: WorldAudience | null =
+        world?.status === 'published' ? (audiences ? await audiences.audienceOf(world) : 'public') : null
+      const open = audience === 'public' || audience === 'link'
+      // A draft, or a published world narrowed to Only me / Specific people: the share row's check for whoever is
+      // signed in. A taken-down world stays the 404.
+      const listed = !!world && !open && world.status !== 'hidden' && !!opts.sharing &&
+        await (async () => {
+          const viewer = await opts.sharing!.viewerFromRequest(req, opts.networkAuthUrl ?? null).catch(() => null)
+          if (!viewer) return false
+          return await opts.sharing!.canView({ subjectId: viewer.subject.id, name: '', rank: null, id: '' }, world.id).catch(() => false)
+        })()
+      if (!world || (!open && !listed)) {
         sendNotFound(req, res, path, LINKS)
         return
       }
-      const everyone = world.status === 'published' && (await everyonesWorlds([world], opts.sharing)).has(world.id)
       const body = withLookBoot(
         worldPageHtml(world, siteUrl, shell, kit(), {
-          draft: world.status !== 'published',
-          audience: everyone ? 'public' : null,
+          // Not everyone's: out of Search, and no views ref.
+          draft: audience !== 'public',
+          audience,
         }),
       )
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
-        'cache-control': world.status === 'published' ? 'public, max-age=60' : 'no-store',
+        // No cache keeps a copy past an audience change: an open page is asked for again each time (its views open and
+        // the world itself follow the Share sheet at once), and one only its list may read is never stored.
+        'cache-control': open ? 'no-cache' : 'private, no-store',
         'content-length': String(Buffer.byteLength(body)),
       })
       res.end(req.method === 'HEAD' ? undefined : body)

@@ -752,7 +752,7 @@ export function createPortalHome(
   opts: { site?: string; playSite?: string; log?: Pick<Logger, 'warn'>; now?: () => number } = {},
 ): () => Promise<HomeParts> {
   const now = opts.now ?? Date.now
-  let cached: { at: number; parts: HomeParts } | null = null
+  let cached: { at: number; data: HomeData; parts: HomeParts } | null = null
   let building: Promise<HomeParts> | null = null
   // A source that is down is said once every ten minutes, not on every rebuild.
   const warned = new Map<string, number>()
@@ -766,9 +766,9 @@ export function createPortalHome(
   }
   const build = (): Promise<HomeParts> => {
     building ??= gatherHome(src, log)
-      .then((d) => {
-        const parts = renderHome(d, now(), opts.site, opts.playSite)
-        cached = { at: now(), parts }
+      .then((data) => {
+        const parts = renderHome(data, now(), opts.site, opts.playSite)
+        cached = { at: now(), data, parts }
         return parts
       })
       .finally(() => {
@@ -776,12 +776,36 @@ export function createPortalHome(
       })
     return building
   }
+  /**
+   * The cached build, with its world cards' views refs checked again first: which worlds are everyone's is read on
+   * every request, so a world its owner set to Only me loses its ref at once, never after the next rebuild (and never
+   * through the old copy served while one runs). A failed read names none.
+   */
+  const current = async (c: { at: number; data: HomeData; parts: HomeParts }): Promise<HomeParts> => {
+    const before = c.data.everyone ?? new Set<string>()
+    if (!c.data.worlds.length || (!src.everyone && !before.size)) return c.parts
+    const everyone: ReadonlySet<string> = src.everyone
+      ? await src.everyone(c.data.worlds).catch((err: unknown) => {
+          log?.warn('home section unavailable', {
+            section: 'world-audience',
+            error: err instanceof Error ? err.message : String(err),
+          })
+          return new Set<string>()
+        })
+      : new Set<string>()
+    if (everyone.size === before.size && [...everyone].every((id) => before.has(id))) return c.parts
+    const data = { ...c.data, everyone }
+    const parts = renderHome(data, now(), opts.site, opts.playSite)
+    if (cached === c) cached = { at: c.at, data, parts }
+    return parts
+  }
   return async () => {
-    if (cached && now() - cached.at < CACHE_MS) return cached.parts
+    if (cached && now() - cached.at < CACHE_MS) return await current(cached)
+    const stale = cached
     const next = build()
-    if (cached) {
+    if (stale) {
       next.catch(() => undefined)
-      return cached.parts
+      return await current(stale)
     }
     // Nothing built yet and the sources are slow: the sections that need no data (how it works, the questions).
     const bare = (): HomeParts => renderHome(EMPTY, now(), opts.site, opts.playSite)
