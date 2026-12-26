@@ -86,6 +86,9 @@ it('a draft shared with Specific people is visible to them and joinable, and onl
 
   // Publishing widens it to Everyone; unpublishing narrows it to Only me.
   await sharing.syncFromStatus(world.id, 'published')
+  // The share row alone says Everyone while the stored row is still a draft: the stored status wins.
+  expect((await sharing.audienceOf({ ...world, status: 'published' }))).toBe('private')
+  await store.update(world.id, { status: 'published' }, 2)
   expect((await sharing.audienceOf({ ...world, status: 'published' }))).toBe('public')
   expect(await sharing.canView(sam, world.id)).toBe(true)
   await sharing.syncFromStatus(world.id, 'draft')

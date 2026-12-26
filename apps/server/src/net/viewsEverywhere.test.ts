@@ -504,6 +504,43 @@ describe('GET /worlds/<id>', () => {
     expect(open.html).toContain('data-ov-view-open="games:world:wpublic0001"')
   })
 
+  it('lets a stored draft status beat an older Everyone or link share row, even for a published copy', async () => {
+    const db = await openTestDb()
+    // Unpublished since: the row is a draft, but its share row still says Everyone (or the link), as when the
+    // unpublish reached the database and not the platform. The page's store still hands over the published copy.
+    await storeWorlds(db, [
+      world('wpublic0001', 'draft'),
+      world('wbylink0001', 'draft'),
+      world('wpeople0001', 'draft'),
+    ])
+    for (const [id, audience] of [
+      ['wpublic0001', 'public'],
+      ['wbylink0001', 'link'],
+      ['wpeople0001', 'people'],
+    ] as const)
+      await db.exec(
+        `INSERT INTO shares (service, kind, resource_id, owner_subject, audience)
+         VALUES ('games', 'world', $1, $2::jsonb, $3)
+         ON CONFLICT (service, kind, resource_id) DO UPDATE SET audience = EXCLUDED.audience`,
+        [id, JSON.stringify({ type: 'user', id: 'usr_01J0000000000000000000000K' }), audience],
+      )
+    const audiences = createWorldAudiences(db)
+    const stale = worlds.get('wpublic0001') ?? null
+    expect(stale?.status).toBe('published')
+    expect(await audiences.audienceOf(stale)).toBe('private')
+    expect(await audiences.audienceOf(worlds.get('wbylink0001') ?? null)).toBe('private')
+    // Specific people stays as stored: only an open audience is closed by the status.
+    expect(await audiences.audienceOf(worlds.get('wpeople0001') ?? null)).toBe('people')
+    expect(stale && worldViewRef(stale, await audiences.audienceOf(stale))).toBeNull()
+    for (const id of ['wpublic0001', 'wbylink0001']) {
+      const got = await serve(id, { audiences })
+      expect(got.status).toBe(404)
+      expect(got.html).not.toContain('data-ov-view')
+      expect(got.html).not.toContain('ov-views.js')
+      expect(got.html).not.toContain(`World ${id}`)
+    }
+  })
+
   it('shows the owner their own Only me world when sharing is off and the Network signs them in, and nobody else', async () => {
     const db = await openTestDb()
     await storeWorlds(db, [...worlds.values()])

@@ -14,7 +14,8 @@ const AUDIENCES: readonly string[] = ['public', 'link', 'people', 'private']
  * row falls back to its stored status (published → Everyone, else Only me), as the share sheet registers it.
  *
  * The status is the stored one, never the caller's copy: the home page checks its cached worlds again on every request,
- * and a world unpublished since (with no share row to narrow it) or deleted is Only me, not the cached "published".
+ * and a world unpublished since (with no share row to narrow it, or with an older Everyone / link row) or deleted is
+ * Only me, not the cached "published".
  */
 export interface WorldAudiences {
   audienceOf(world: Pick<CreatorWorld, 'id' | 'status'> | null): Promise<WorldAudience>
@@ -54,7 +55,14 @@ export function createWorldAudiences(db: Pick<Db, 'many'>): WorldAudiences {
   return {
     async audienceOf(world) {
       if (!world) return 'private'
-      return (await audiences([world])).get(world.id)?.audience ?? 'private'
+      const now = (await audiences([world])).get(world.id)
+      if (!now) return 'private'
+      // A world no longer published is open to nobody, whatever an older share row says: unpublishing narrows the row
+      // only when the platform takes the change, so a stale Everyone (or link) row of a draft never opens or counts it,
+      // even for a caller still holding its published copy. Specific people / Only me stay as stored.
+      return now.status !== 'published' && (now.audience === 'public' || now.audience === 'link')
+        ? 'private'
+        : now.audience
     },
     async publicIds(worlds) {
       const out = new Set<string>()
