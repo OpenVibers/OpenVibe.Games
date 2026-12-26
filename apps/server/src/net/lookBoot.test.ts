@@ -93,13 +93,22 @@ function send(
   })
 }
 
-/** Where the look boot sits: once in the page, and the first thing in <head> (or right after the doctype). */
+/**
+ * Where the look boot sits: once in the page, and the first thing in the <head> the page opens with (or right after the
+ * doctype). Only the page's opening counts: a "<head>" further on is a visitor's text, not the page's head.
+ */
 function bootPlace(html: string): { count: number; first: boolean } {
   const count = html.split(LOOK_BOOT).length - 1
-  const head = /<head(?:\s[^>]*)?>/i.exec(html) ?? /^\s*<!doctype html>/i.exec(html)
-  const first = !!head && html.slice(head.index + head[0].length).startsWith(LOOK_BOOT_TAG)
+  const head =
+    /^\s*<!doctype html>\s*(?:<html(?:\s[^>]*)?>\s*)?<head(?:\s[^>]*)?>/i.exec(html) ??
+    /^\s*<!doctype html>/i.exec(html)
+  const first = !!head && html.slice(head[0].length).startsWith(LOOK_BOOT_TAG)
   return { count, first }
 }
+
+// A return address that reads "<head>" (the review, 12-25: the boot went into the Continue link and sent the visitor
+// to a broken URL), and one whose own text holds an entity, which the link must keep as it is.
+const TRICKY_NEXT = ['/worlds?q=<head>', '/worlds?q=<head lang="x">&amp;', '/worlds?q=a&quot;b']
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'ovg-look-'))
@@ -191,11 +200,30 @@ describe('every page the server sends paints the look first', () => {
     expect(bootPlace(r.body)).toEqual({ count: 1, first: true })
   })
 
-  it('the sign-in hand-off page, which has no <head> tag', () => {
+  it('the sign-in hand-off page', () => {
     expect(bootPlace(sessionHandoffHtml('t', 'account', '/play'))).toEqual({
       count: 1,
       first: true,
     })
+  })
+
+  it('the sign-out hand-off keeps a destination that reads "<head>" in its Continue link', async () => {
+    const r = await send(`/auth/logout?next=${encodeURIComponent('/worlds?q=<head>')}`)
+    expect(r.status).toBe(200)
+    expect(bootPlace(r.body)).toEqual({ count: 1, first: true })
+    expect(r.body).toContain('<noscript><a href="/worlds?q=&lt;head&gt;">Continue</a></noscript>')
+    expect(r.body).toContain('location.replace("/worlds?q=\\u003chead>")')
+    expect(sessionHandoffHtml('t', 'account', '/worlds?q=a&quot;b')).toContain(
+      '<a href="/worlds?q=a&amp;quot;b">Continue</a>',
+    )
+  })
+
+  it('a page that opens without <head> gets it after the doctype, never in a "<head>" further on', () => {
+    const page = '<!doctype html><title>t</title><a href="/w?q=<head>">Go</a>'
+    expect(withLookBoot(page)).toBe(
+      `<!doctype html>${LOOK_BOOT_TAG}<title>t</title><a href="/w?q=<head>">Go</a>`,
+    )
+    expect(withLookBoot(withLookBoot(page))).toBe(withLookBoot(page))
   })
 
   it('every client page the build ships is one of the pages above', () => {
@@ -258,6 +286,35 @@ const READ_LOOK = `(() => {
   return { accent: s.getPropertyValue('--accent').trim(), bg: s.getPropertyValue('--bg-primary').trim() }
 })()`
 const LOADER_RAN = `'OpenVibeThemeLoader' in window`
+
+run(
+  'signing out with JavaScript off, Continue goes to the destination asked for',
+  async () => {
+    const browser = await chromium.launch({ executablePath: chrome!, args: ['--no-sandbox'] })
+    try {
+      const base = `http://127.0.0.1:${port}`
+      const ctx = await browser.newContext({ javaScriptEnabled: false })
+      await ctx.route(
+        (u) => u.origin !== base,
+        (r) => r.abort(),
+      )
+      const page = await ctx.newPage()
+      for (const next of TRICKY_NEXT) {
+        await page.goto(`${base}/auth/logout?next=${encodeURIComponent(next)}`, {
+          waitUntil: 'load',
+        })
+        const link = page.getByRole('link', { name: 'Continue' })
+        expect({ next, href: await link.getAttribute('href') }).toEqual({ next, href: next })
+        await Promise.all([page.waitForURL((u) => u.pathname === '/worlds'), link.click()])
+        expect({ next, at: page.url() }).toEqual({ next, at: new URL(next, base).href })
+      }
+      await ctx.close()
+    } finally {
+      await browser.close()
+    }
+  },
+  60_000,
+)
 
 run(
   'a second visit, every script held back, paints the colours the first visit finished with',

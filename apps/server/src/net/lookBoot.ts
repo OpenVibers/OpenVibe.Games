@@ -23,19 +23,19 @@ export const LOOK_BOOT = lookBoot.BOOT
 /** The whole <script> element as it goes into a page. */
 export const LOOK_BOOT_TAG = lookBoot.tag()
 
-// `<head>` or `<head …>`, never `<header>`.
-const HEAD_OPEN = /<head(?:\s[^>]*)?>/i
+// The page's opening: the doctype, an optional <html …>, then `<head>` or `<head …>` (never `<header>`). Only a <head> here
+// counts: a page without one (the sign-in hand-off) can carry a visitor's text that reads "<head>" further on, such as a
+// return address `/worlds?q=<head>` in its Continue link, and the boot must never be put inside that.
+const HEAD_OPEN = /^\s*(?:<!doctype html>\s*)?(?:<html(?:\s[^>]*)?>\s*)?<head(?:\s[^>]*)?>/i
 const DOCTYPE = /^\s*<!doctype html>/i
 
-/** The page with the look boot first in <head> (or right after the doctype when the page has no <head> tag). */
+/** The page with the look boot first in <head> (or right after the doctype when the page opens without a <head> tag). */
 export function withLookBoot(html: string): string {
-  if (html.includes(LOOK_BOOT)) return html
   const head = HEAD_OPEN.exec(html)
-  if (head) {
-    const at = head.index + head[0].length
-    return html.slice(0, at) + LOOK_BOOT_TAG + html.slice(at)
-  }
-  const doctype = DOCTYPE.exec(html)
-  if (doctype) return doctype[0] + LOOK_BOOT_TAG + html.slice(doctype[0].length)
-  return html
+  const doctype = head ? null : DOCTYPE.exec(html)
+  const at = head ? head[0].length : doctype ? doctype[0].length : -1
+  if (at < 0) return html
+  // A page that has it already, in that place, is left as it is.
+  if (html.startsWith(LOOK_BOOT_TAG, at)) return html
+  return html.slice(0, at) + LOOK_BOOT_TAG + html.slice(at)
 }
