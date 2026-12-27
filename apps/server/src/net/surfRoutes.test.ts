@@ -3,7 +3,12 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openTestDb } from '@openvibe/persistence/testing'
 import { gzipSync } from 'node:zlib'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { sql, type Db } from 'openvibe-sdk/db'
 import { encodeSurfTrack } from '@openvibe/gameplay'
 import { handleSurfRead } from './surfRoutes.js'
@@ -90,10 +95,10 @@ describe('surf run receipts', () => {
     { tick: 12, x: 1, y: 4.8, z: -0.5, yaw: 0.2 },
   ]
 
-  async function recordRun(db: Db, id: string, mapDigest: string | null) {
+  async function recordRun(db: Db, id: string, mapDigest: string | null, mapId = 'surf_lagoon') {
     await new PgSurfRecords(db).record({
       id,
-      mapId: 'surf_lagoon',
+      mapId,
       accountKey: PERSON,
       playerName: 'Receipt Tester',
       timeMs: 12_345,
@@ -141,6 +146,76 @@ describe('surf run receipts', () => {
     expect(receipt.track.sha256).toBe(createHash('sha256').update(row!.track).digest('hex'))
     const { sha256, ...body } = receipt
     expect(sha256).toBe(createHash('sha256').update(canonicalJson(body)).digest('hex'))
+  })
+
+  it('pairs a signed synthetic Source run with the browser receipt for the same map only', async () => {
+    const db = await openTestDb()
+    await recordRun(db, 'browser-sample', DIGEST)
+    const base = await serve(db)
+    const response = await fetch(`${base}/api/surf/runs/browser-sample`)
+    expect(response.status).toBe(200)
+    const browser = (await response.json()) as SurfRunReceipt
+    const dir = mkdtempSync(join(tmpdir(), 'surf-proof-'))
+    try {
+      const cli = fileURLToPath(new URL('../../scripts/sourceSurfProof.mjs', import.meta.url))
+      const event = '[OV] SURF_SYNTHETIC_V1 surf_lagoon 64 100 0 50 100'
+      const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+      const key = join(dir, 'source.pem')
+      const pub = join(dir, 'source.pub')
+      const saved = join(dir, 'browser.json')
+      writeFileSync(key, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
+      writeFileSync(pub, publicKey.export({ type: 'spki', format: 'pem' }))
+      writeFileSync(saved, JSON.stringify(browser))
+      const run = (args: string[], input: string) =>
+        spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
+          input,
+          encoding: 'utf8',
+        })
+      const sent = run(['send', key], `L 12/26/2026 - 12:00:00: ${event}`)
+      expect(sent.status, sent.stderr).toBe(0)
+      const sample = readFileSync(
+        new URL('../../scripts/fixtures/ov_surf_probe.nut', import.meta.url),
+        'utf8',
+      )
+      expect(sample.split('\n')).toContain(`printl("${event}")`)
+
+      const proof = JSON.parse(sent.stdout)
+      expect(proof.receipt.runtime).toEqual({
+        id: 'openvibe-source',
+        tickRate: 64,
+        timedBy: 'server',
+      })
+      expect(proof.receipt.run).toMatchObject({
+        map: 'surf_lagoon',
+        timeMs: 31,
+        personalBest: false,
+      })
+      expect(proof.receipt.track.samples).toBe(3)
+      expect(proof.receipt.comparable).toBeNull() // no compiled native map was measured
+      const paired = run(['compare', pub, saved], sent.stdout)
+      expect(paired.status, paired.stderr).toBe(0)
+      expect(paired.stdout).toContain('Same map: surf_lagoon')
+      expect(paired.stdout).toContain(proof.receipt.sha256)
+      expect(paired.stdout).toContain(browser.sha256)
+      expect(paired.stdout).toContain('not ranked together')
+      const altered = structuredClone(proof)
+      altered.receipt.run.timeMs = 1
+      expect(run(['compare', pub, saved], JSON.stringify(altered)).status).not.toBe(0)
+      const other = generateKeyPairSync('ed25519').publicKey
+      const otherPub = join(dir, 'other.pub')
+      writeFileSync(otherPub, other.export({ type: 'spki', format: 'pem' }))
+      expect(run(['compare', otherPub, saved], sent.stdout).status).not.toBe(0)
+      writeFileSync(saved, JSON.stringify({ ...browser, sha256: 'not the receipt hash' }))
+      expect(run(['compare', pub, saved], sent.stdout).stderr).toContain('invalid surf receipt')
+      await recordRun(db, 'browser-canyon', DIGEST, 'surf_canyon')
+      const canyon = await fetch(`${base}/api/surf/runs/browser-canyon`)
+      expect(canyon.status).toBe(200)
+      writeFileSync(saved, await canyon.text())
+      expect(run(['compare', pub, saved], sent.stdout).stderr).toContain('different maps')
+      expect(run(['send', key], 'no synthetic run').status).not.toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('says a run stored before receipts has no known map and compares with nothing', async () => {
