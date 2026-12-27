@@ -138,7 +138,10 @@ export function sheet(
   )
   const before = document.activeElement as HTMLElement | null
   let closed = false
-  let focusTimer: number | undefined
+  // Scheduled here so the timer is a const that dismiss can always clear; it only runs after this returns.
+  const focusTimer = window.setTimeout(() => {
+    if (!closed) closeBtn.focus()
+  }, 30)
   // A same-document entry lets Back dismiss this particular sheet without leaving the game.
   // Reuse a stale entry if the browser reloaded while a sheet was up.
   const historyKey = 'ovCasualSheet'
@@ -149,7 +152,7 @@ export function sheet(
   const dismiss = (fromBack = false): boolean => {
     if (closed) return false
     closed = true
-    if (focusTimer !== undefined) window.clearTimeout(focusTimer)
+    window.clearTimeout(focusTimer)
     document.removeEventListener('keydown', onKey)
     window.removeEventListener('popstate', onPop)
     // Remove the blockers before any caller, history operation, animation or save can run.
@@ -192,8 +195,5 @@ export function sheet(
       /* the regular dismissal controls still work */
     }
   }
-  focusTimer = window.setTimeout(() => {
-    if (!closed) closeBtn.focus()
-  }, 30)
   return { el: panel, body, close }
 }
