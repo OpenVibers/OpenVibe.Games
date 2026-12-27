@@ -30,19 +30,29 @@ export function goldPerMinute(pack: CasualPack, s: PlayerState): number {
   return pack.idle.goldPerMinBase + pack.idle.goldPerMinPerStage * s.stage.cleared
 }
 
+/** A legacy save may encode its cursor as text; an absent or invalid cursor is not an earned reward. */
+export function idleSince(s: PlayerState): number | null {
+  const raw: unknown = s.idle?.at
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^\d+$/.test(raw.trim()))) return null
+  const at = Number(raw)
+  return Number.isSafeInteger(at) && at >= 0 ? at : null
+}
+
 /** What the idle chest holds now (it stops filling at `capMs`). */
 export function idlePending(
   pack: CasualPack,
   s: PlayerState,
   now: number,
 ): { minutes: number; gold: number; gems: number; full: boolean } {
-  const ms = Math.max(0, Math.min(now - s.idle.at, pack.idle.capMs))
+  const at = idleSince(s)
+  if (at === null || !Number.isFinite(now)) return { minutes: 0, gold: 0, gems: 0, full: false }
+  const ms = Math.max(0, Math.min(now - at, pack.idle.capMs))
   const minutes = Math.floor(ms / 60_000)
   return {
     minutes,
     gold: minutes * goldPerMinute(pack, s),
     gems: Math.floor(minutes / 60) * pack.idle.gemsPerHour,
-    full: now - s.idle.at >= pack.idle.capMs,
+    full: now - at >= pack.idle.capMs,
   }
 }
 

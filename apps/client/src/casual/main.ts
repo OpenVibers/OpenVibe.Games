@@ -4,7 +4,7 @@
  * their account then. The link's `src` and `c` (the campaign) go to the server once, with the first visit, unless
  * the browser asks not to be tracked.
  */
-import { CASUAL_GAMES, campaignOf, idlePending, packDigest } from '@openvibe/casual'
+import { CASUAL_GAMES, campaignOf, idlePending, idleSince, packDigest } from '@openvibe/casual'
 import './casual.css'
 import { App } from './app.js'
 import { ApiError, CasualApi } from './api.js'
@@ -96,8 +96,30 @@ function welcome(app: App, created: boolean): void {
     return
   }
   const p = idlePending(app.pack, app.state, app.now())
-  if (p.minutes < 30) return
-  const s = sheet('While you were away')
+  const at = idleSince(app.state)
+  if (p.minutes < 30 || at === null) return
+  // Remember only which absence was dismissed, not a reward or a modified save.
+  // The server's cursor stays authoritative; the chest can still be collected by hand.
+  const key = `openvibe.casual.away.${app.pack.id}`
+  const marker = JSON.stringify([app.state.created ?? null, at])
+  const areas = ['localStorage', 'sessionStorage'] as const
+  for (const area of areas) {
+    try {
+      if (window[area].getItem(key) === marker) return
+    } catch {
+      /* storage may be blocked */
+    }
+  }
+  const remember = () => {
+    for (const area of areas) {
+      try {
+        window[area].setItem(key, marker)
+      } catch {
+        /* the sheet still closes */
+      }
+    }
+  }
+  const s = sheet('While you were away', { backCloses: true, onClose: remember })
   s.body.append(
     h('p', {
       text: `Your heroes kept working for ${duration(p.minutes * 60_000)}${p.full ? ' (the chest is full)' : ''}.`,
@@ -106,11 +128,14 @@ function welcome(app: App, created: boolean): void {
     button(
       `Collect ${num(p.gold)} gold`,
       async () => {
-        s.close()
+        // Only the first dismissal may request this claim. A failed request leaves the
+        // server save and chest alone; a reload cannot turn the same dismissal into a second claim.
+        if (!s.close()) return
         await app.run({ t: 'collect' })
       },
       'btn btn-gold btn-wide',
     ),
+    button('Close', () => s.close(), 'btn btn-wide'),
   )
 }
 

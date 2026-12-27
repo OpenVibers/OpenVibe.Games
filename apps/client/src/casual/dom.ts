@@ -105,10 +105,14 @@ export function toast(text: string, kind: 'info' | 'good' | 'bad' = 'info'): voi
 export interface Sheet {
   el: HTMLElement
   body: HTMLElement
-  close(): void
+  /** True only for the call which actually dismissed this sheet. */
+  close(): boolean
 }
 
-export function sheet(title: string, opts: { wide?: boolean; onClose?: () => void } = {}): Sheet {
+export function sheet(
+  title: string,
+  opts: { wide?: boolean; onClose?: () => void; backCloses?: boolean } = {},
+): Sheet {
   const root = document.getElementById('cg') ?? document.body
   const back = h('div', { class: 'sheet-back' })
   const titleId = `sheet-${Math.random().toString(36).slice(2, 8)}`
@@ -133,24 +137,63 @@ export function sheet(title: string, opts: { wide?: boolean; onClose?: () => voi
     body,
   )
   const before = document.activeElement as HTMLElement | null
-  const close = () => {
-    back.classList.add('out')
-    panel.classList.add('out')
-    window.setTimeout(() => {
-      back.remove()
-      panel.remove()
-    }, 180)
-    document.removeEventListener('keydown', onKey)
-    before?.focus?.()
-    opts.onClose?.()
+  let closed = false
+  // Scheduled here so the timer is a const that dismiss can always clear; it only runs after this returns.
+  const focusTimer = window.setTimeout(() => {
+    if (!closed) closeBtn.focus()
+  }, 30)
+  // A same-document entry lets Back dismiss this particular sheet without leaving the game.
+  // Reuse a stale entry if the browser reloaded while a sheet was up.
+  const historyKey = 'ovCasualSheet'
+  let hasBackEntry = false
+  const onPop = () => {
+    if (history.state?.[historyKey] !== titleId) dismiss(true)
   }
+  const dismiss = (fromBack = false): boolean => {
+    if (closed) return false
+    closed = true
+    window.clearTimeout(focusTimer)
+    document.removeEventListener('keydown', onKey)
+    window.removeEventListener('popstate', onPop)
+    // Remove the blockers before any caller, history operation, animation or save can run.
+    back.remove()
+    panel.remove()
+    try {
+      if (hasBackEntry && !fromBack && history.state?.[historyKey] === titleId) history.back()
+    } catch {
+      /* history may be unavailable inside a webview */
+    }
+    try {
+      opts.onClose?.()
+    } finally {
+      if (before?.isConnected && before !== document.body) before.focus({ preventScroll: true })
+      else {
+        if (!root.hasAttribute('tabindex')) root.tabIndex = -1
+        root.focus({ preventScroll: true })
+      }
+    }
+    return true
+  }
+  const close = () => dismiss()
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') close()
+    if (e.key !== 'Escape' || Array.from(root.querySelectorAll('.sheet')).at(-1) !== panel) return
+    e.preventDefault()
+    close()
   }
   closeBtn.addEventListener('click', close)
   back.addEventListener('click', close)
   document.addEventListener('keydown', onKey)
   root.append(back, panel)
-  window.setTimeout(() => closeBtn.focus(), 30)
+  if (opts.backCloses) {
+    try {
+      const state = { ...history.state, [historyKey]: titleId }
+      if (history.state?.[historyKey]) history.replaceState(state, '')
+      else history.pushState(state, '')
+      hasBackEntry = true
+      window.addEventListener('popstate', onPop)
+    } catch {
+      /* the regular dismissal controls still work */
+    }
+  }
   return { el: panel, body, close }
 }

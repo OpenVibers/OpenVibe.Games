@@ -803,11 +803,6 @@
   animation: rise 0.2s ease;
   user-select: text;
 }
-.sheet.out,
-.sheet-back.out {
-  opacity: 0;
-  transition: opacity 0.18s;
-}
 .sheet-head {
   position: sticky;
   top: 0;
