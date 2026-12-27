@@ -72,6 +72,15 @@ describe('rank from the staff map', () => {
     expect((await resolveNetworkUser(url, token({ role: 'user' })))?.rank).toBe('admin')
   })
 
+  it('keeps display spelling in player names without changing account identity', async () => {
+    account = { id: 7, username: 'alex', display_name: 'Alex', role: 'user' }
+    expect(await resolveNetworkUser(url, token({ role: 'user' }))).toMatchObject({
+      id: '7', name: 'Alex', rank: null,
+    })
+    account = { id: 7, username: 'alex', display_name: '', role: 'user' }
+    expect((await resolveNetworkUser(url, token({ role: 'user' })))?.name).toBe('alex')
+  })
+
   it('no server file compares a role name by hand', () => {
     const root = join(__dirname, '..')
     const offenders: string[] = []

@@ -80,6 +80,7 @@ function subjectClaim(token: string): string | null {
 export interface NetworkAccount {
   id?: string | number
   username?: string
+  display_name?: string
   role?: string
   is_banned?: number
   /** Canonical subject (Wave 1); mirrors the token's `subject_id` claim. */
@@ -128,7 +129,7 @@ export async function resolveNetworkUser(
     : auth
       ? subjectClaim(auth)
       : null
-  return { id: String(id), name: username, rank, subjectId }
+  return { id: String(id), name: u.display_name || username, rank, subjectId }
 }
 
 /** The map editor and mod administration: staff.games.manage (rank owner or admin). */
