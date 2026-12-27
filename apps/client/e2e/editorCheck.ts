@@ -884,6 +884,32 @@ const canvasInSync = (pg: Page): Promise<unknown> =>
     )
     .catch(() => undefined)
 
+/**
+ * Wait until the shown tool strip has its final size. The strips float over
+ * the viewport's bottom edge, and the shared form enhancer (ov-forms) swaps
+ * each of their selects for its own taller button a moment after the strip
+ * appears: the placement strip grows from 36px to 44px, upwards, over canvas
+ * pixels that were free when the point was chosen. Since the 4.545.0 footer
+ * (52px shorter, so a taller canvas) that is exactly where a placement click
+ * lands, and the strip takes the click instead of the canvas. Aim only after
+ * this.
+ */
+const stripSettled = (pg: Page): Promise<unknown> =>
+  pg
+    .waitForFunction(
+      () => {
+        if (document.documentElement.getAttribute('data-ov-forms') === 'off') return true
+        const strip = document.querySelector('.strip.on')
+        if (!strip) return true
+        return Array.from(strip.querySelectorAll('select')).every((s) =>
+          s.classList.contains('ov-sel-native'),
+        )
+      },
+      undefined,
+      { timeout: 10_000 },
+    )
+    .catch(() => undefined)
+
 // ════════════════════════════════════════════════════════════════════════
 section('O. Live static reconciliation reaches the running server')
 {
@@ -1746,6 +1772,7 @@ section('W. Painting imported models')
       /** Arm a model and click visible terrain, clear of the placement strip. */
       const place = async (modelId: string, x: number, y: number): Promise<string | null> => {
         await probeArgs(pg, ([p, id]) => p.armModel(id as unknown as string), modelId)
+        await stripSettled(pg)
         await canvasInSync(pg)
         const target = (await probeArgs(
           pg,
