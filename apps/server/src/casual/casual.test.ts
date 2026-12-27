@@ -362,7 +362,9 @@ describe('the casual page', () => {
     const page = await fetch(`${base}/play/vibe-heroes?src=x&c=t1`)
     expect(page.status).toBe(200)
     const html = await page.text()
-    expect(html).toContain('<body data-game="vibe-heroes">')
+    expect(html).toContain(
+      '<body data-ov-view-open="games:game:vibe-heroes" data-game="vibe-heroes">',
+    )
     expect(html).toContain('<meta name="twitter:card" content="summary_large_image" />')
     expect(html).toContain('https://openvibe.games/casual/vibe-heroes/card.png')
     expect(html).toContain('"@type":"WebApplication"')
