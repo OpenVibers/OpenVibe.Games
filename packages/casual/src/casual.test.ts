@@ -13,6 +13,7 @@ import {
   heroStats,
   headersOptOut,
   idlePending,
+  idleSince,
   newPlayer,
   notices,
   packDigest,
@@ -192,6 +193,23 @@ describe('energy and idle', () => {
     expect(out.state.wallet.gold - s.wallet.gold).toBe(12 * 60 * 15)
     expect(out.state.idle.at).toBe(T0 + 20 * 3_600_000)
     ledgerMatches(s, out)
+  })
+
+  it('reads a valid older cursor, but does not invent rewards from a future or malformed cursor', () => {
+    const s = newPlayer(pack, T0).state
+    s.idle.at = String(T0) as unknown as number
+    expect(idleSince(s)).toBe(T0)
+    expect(idlePending(pack, s, T0 + 60 * MIN).minutes).toBe(60)
+    expect(idlePending(pack, s, T0 - MIN)).toEqual({ minutes: 0, gold: 0, gems: 0, full: false })
+    for (const bad of [null, undefined, '', NaN, -1, 'not a date', Number.MAX_SAFE_INTEGER + 1]) {
+      s.idle.at = bad as unknown as number
+      expect(idleSince(s)).toBeNull()
+      expect(idlePending(pack, s, T0 + MIN)).toEqual({ minutes: 0, gold: 0, gems: 0, full: false })
+      expect(refused(() => play(s, { t: 'collect' }, T0 + MIN))).toBe('not_ready')
+    }
+    delete (s as Partial<PlayerState>).idle
+    expect(idlePending(pack, s, T0 + MIN).minutes).toBe(0)
+    expect(refused(() => play(s, { t: 'collect' }, T0 + MIN))).toBe('not_ready')
   })
 })
 

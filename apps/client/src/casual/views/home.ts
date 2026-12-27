@@ -4,6 +4,7 @@ import {
   goldPerMinute,
   heroDef,
   idlePending,
+  idleSince,
   nextEnergyAt,
   teamPower,
   power,
@@ -167,7 +168,9 @@ export function homeView(app: App): HTMLElement {
   tick(status, () => {
     const p = pending()
     if (p.full) return 'Full: collect it to keep earning'
-    return `${num(goldPerMinute(pack, app.state))} gold a minute · full in ${duration(pack.idle.capMs - (app.now() - app.state.idle.at))}`
+    const at = idleSince(app.state)
+    if (at === null) return 'Idle chest data is unavailable. Reload to try again.'
+    return `${num(goldPerMinute(pack, app.state))} gold a minute · full in ${duration(pack.idle.capMs - Math.max(0, app.now() - at))}`
   })
   const collect = button(
     'Collect',
