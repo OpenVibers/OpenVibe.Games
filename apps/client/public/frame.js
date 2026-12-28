@@ -158,15 +158,33 @@
     window.OpenVibeNavbar.init(opts)
   }
 
+  // The Frame the server printed the footer from (apps/server/src/net/footerSsr.ts): a server has none, so
+  // openvibe-shared draws its own directory, in its order and with its group names, nothing under "More from here" and
+  // the default legal links. A visitor's browser keeps the Network's ranked Frame (ov_frame_v2, Chat before Community
+  // for one, other groups first for another) and footer.js would draw that over the printed footer, or redraw when a
+  // first fetch lands: links swapped and moved under the reader. So a printed footer is taken over with the printed
+  // Frame and keeps its order on this page; the next page the server sends prints it the same way. A footer the server
+  // could not print (the empty element) gets the ranked Frame as before.
+  var SERVER_FRAME = { nav: [], groups: [], footer: { discover: [], legal: null } }
+  function printedByServer() {
+    try {
+      return !!(document.querySelector && document.querySelector('#ov-footer [data-ovf-site]'))
+    } catch (e) {
+      return false
+    }
+  }
+
   function initFooter() {
     if (!document.getElementById('ov-footer')) return
-    window.OpenVibeFooter.init({
+    var opts = {
       service: 'games',
       variant: cfg.page === 'portal' ? 'full' : 'compact',
       links: footerLinks,
       mount: '#ov-footer',
       updates: 'https://openvibe.network/updates?site=games',
-    })
+    }
+    if (printedByServer()) opts._frame = SERVER_FRAME
+    window.OpenVibeFooter.init(opts)
   }
 
   // ── Collapsible Frame for the game / editor pages ─────────────────────

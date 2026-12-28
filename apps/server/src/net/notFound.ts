@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { extname } from 'node:path'
+import { withServerFooter } from './footerSsr.js'
 import { withLookBoot } from './lookBoot.js'
 
 interface KitGone {
@@ -113,7 +114,10 @@ export function sendNotFound(
   const kind = notFoundKind(req, path)
   const body =
     kind === 'html'
-      ? notFoundPage(path, links)
+      ? withServerFooter(notFoundPage(path, links), {
+          host: req.headers.host,
+          url: req.url ?? path,
+        })
       : kind === 'json'
         ? '{"error":"not_found"}'
         : 'not found\n'
