@@ -215,8 +215,9 @@ new PerformanceObserver((list) => {
     if (inFooter.length) window.__shifts.push({ at: e.startTime, value: e.value, what: inFooter.map((n) => n.nodeName + (n.className ? '.' + String(n.className).split(' ')[0] : '')) })
   }
 }).observe({ type: 'layout-shift', buffered: true })`
-// The footer's box, its own margin (footer.js's floor sets it on a short page), and every link it shows, measured from the footer's own
-// top. The report link's address names the page once the script runs; where it sits is what counts.
+// The footer's box, its own margin (footer.js's floor sets it on a short page), every link it shows, measured from the
+// footer's own top, and the order of its sites and columns whether shown or folded. The report link's address names the
+// page once the script runs; where it sits is what counts.
 const MEASURE = `(() => {
   const f = document.getElementById('ov-footer')
   const box = f.getBoundingClientRect()
@@ -232,9 +233,12 @@ const MEASURE = `(() => {
     height: Math.round(box.height),
     fold: folds.length ? Math.round(folds[0].getBoundingClientRect().top - box.top) : null,
     links,
+    order: Array.from(f.querySelectorAll('[data-ovf-site], [data-ovf-fold]')).map((el) => el.getAttribute('data-ovf-site') || el.getAttribute('data-ovf-fold')),
     now: performance.now(),
   }
 })()`
+// The page's layout has run with the fonts it has: two frames, no clock.
+const SETTLED = `document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))`
 interface Measured {
   live: boolean
   margin: string
@@ -242,6 +246,7 @@ interface Measured {
   height: number
   fold: number | null
   links: [string, number, number, number][]
+  order: string[]
   now: number
 }
 interface Shift {
@@ -249,81 +254,198 @@ interface Shift {
   value: number
   what: string[]
 }
+interface FrameData {
+  nav: { id: string; name: string; url: string; group: string }[]
+  groups: { id: string; name: string }[]
+  footer: { discover: never[]; popular: never[]; legal: null; blurb: string }
+  soon: never[]
+  cards: never[]
+  next: null
+  discover_ids: never[]
+  menu: null
+}
+
+/**
+ * The Network's Frame as a visitor's browser holds it (ov_frame_v2, ranked by real use): the printed footer's own sites
+ * and groups, two ranks apart. Chat before Community (the review's case), and Play as the first group.
+ */
+function rankedFrame(printed: string): FrameData {
+  const groups: { id: string; name: string }[] = []
+  const nav: FrameData['nav'] = []
+  for (const part of printed.split('data-ovf-fold="site:').slice(1)) {
+    const g = /^([a-z]+)" aria-label="([^"]+)"/.exec(part)
+    if (!g) continue
+    groups.push({ id: g[1]!, name: g[2]!.replace(/&amp;/g, '&') })
+    for (const a of part.matchAll(
+      /<a href="([^"]+)" data-ovf-site="([^"]+)"[^>]*>.*?<span>([^<]+)<\/span><\/a>/g,
+    ))
+      nav.push({ id: a[2]!, url: a[1]!, name: a[3]!.replace(/&amp;/g, '&'), group: g[1]! })
+  }
+  const community = nav.findIndex((n) => n.id === 'community')
+  const chat = nav.findIndex((n) => n.id === 'chat')
+  expect(community).toBeGreaterThanOrEqual(0)
+  expect(chat).toBe(community + 1)
+  ;[nav[community], nav[chat]] = [nav[chat]!, nav[community]!]
+  const play = groups.findIndex((g) => g.id === 'play')
+  expect(play).toBeGreaterThan(0)
+  groups.unshift(...groups.splice(play, 1))
+  return {
+    nav,
+    groups,
+    footer: { discover: [], popular: [], legal: null, blurb: '' },
+    soon: [],
+    cards: [],
+    next: null,
+    discover_ids: [],
+    menu: null,
+  }
+}
+
+type Frame = 'cold' | 'warm' | 'landing'
+
+/**
+ * One page at one width: the server's footer on the screen, then footer.js let through, then (for 'landing') the
+ * Network's first answer arriving. Nothing in the footer moves or changes its order, and nothing is counted as a shift.
+ * cold: no Frame in the browser and none arrives. warm: the ranked Frame is in localStorage before any script runs.
+ * landing: none in the browser; the Network answers the first fetch with the ranked Frame after the takeover.
+ */
+async function takeover(
+  browser: Awaited<ReturnType<typeof chromium.launch>>,
+  width: number,
+  path: string,
+  frame: Frame,
+  ranked: FrameData,
+): Promise<void> {
+  const base = `http://127.0.0.1:${port}`
+  const ctx = await browser.newContext({ viewport: { width, height: 844 } })
+  try {
+    // Nothing leaves this machine, and nothing out there answers (the network's pulse): their own redraws are
+    // openvibe-shared's, whoever printed the footer; what is measured is the takeover.
+    await ctx.route(
+      (u) => u.origin !== base,
+      () => undefined,
+    )
+    // The Frame's address, wherever openvibe-shared sends it: held until the takeover is measured, then answered.
+    const asked: Route[] = []
+    let answering = false
+    const answer = (r: Route) =>
+      r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify(ranked),
+      })
+    if (frame === 'landing')
+      await ctx.route(
+        (u) => u.pathname === '/api/frame' && u.searchParams.has('host'),
+        (r) => void (answering ? answer(r) : asked.push(r)),
+      )
+    const page = await ctx.newPage()
+    await page.addInitScript(WATCH_SHIFTS)
+    if (frame === 'warm')
+      await page.addInitScript(
+        `localStorage.setItem('ov_frame_v2', JSON.stringify({ at: Date.now(), host: location.hostname, data: ${JSON.stringify(ranked)} }))`,
+      )
+    // footer.js is held back until the server's footer is on the screen, then let through.
+    const held: Route[] = []
+    await page.route('**/shared/footer.js*', (r) => void held.push(r))
+    await page.goto(base + path, { waitUntil: 'commit' })
+    await page.waitForFunction(
+      `document.readyState !== 'loading' && !!document.querySelector('#ov-footer a')`,
+    )
+    // The marks are drawn by openvibe-shared's ov-mark.js, which the navbar brings (frame.js starts the navbar with the
+    // footer): drawn here first, so what is measured is the takeover alone.
+    await page.addScriptTag({ url: '/shared/ov-mark.js' })
+    await page.waitForFunction(`!document.querySelector('#ov-footer .ov-mark:not([data-ov])')`)
+    await page.evaluate(SETTLED)
+    const before = await page.evaluate<Measured>(MEASURE)
+    expect(held.length).toBe(1)
+    expect(before.live).toBe(false)
+    expect(before.links.length).toBeGreaterThan(5)
+    expect(before.order).toContain('community')
+    for (const r of held) await r.continue()
+    await page.waitForFunction(`document.getElementById('ov-footer').hasAttribute('data-ovf-live')`)
+    if (frame === 'warm') {
+      // The browser really holds the ranked Frame (openvibe-shared's own reader says so), so a footer drawn from it
+      // would show Chat first.
+      const nav = await page.evaluate<string[]>(`window.OpenVibeFrame.get().nav.map((n) => n.id)`)
+      expect(nav.indexOf('chat')).toBeLessThan(nav.indexOf('community'))
+    }
+    if (frame === 'landing') {
+      // The Network answers now: the fetch the takeover started, or one asked for here when none was.
+      answering = true
+      for (const r of asked.splice(0)) await answer(r)
+      await page.evaluate(`window.OpenVibeFrame.refresh()`)
+      const nav = await page.evaluate<string[]>(
+        `JSON.parse(localStorage.getItem('ov_frame_v2')).data.nav.map((n) => n.id)`,
+      )
+      expect(nav.indexOf('chat')).toBeLessThan(nav.indexOf('community'))
+    }
+    await page.evaluate(SETTLED)
+    const after = await page.evaluate<Measured>(MEASURE)
+    const shifts = (await page.evaluate<Shift[]>('window.__shifts')).filter(
+      (s) => s.at >= before.now,
+    )
+    const kept = (m: Measured) => ({
+      width,
+      path,
+      frame,
+      margin: m.margin,
+      width_: m.width,
+      order: m.order,
+      // On a phone footer.js folds the network's columns (openvibe-shared's design); everything above the first fold
+      // stays where it was.
+      ...(width < 560 && before.fold !== null
+        ? { links: m.links.filter((l) => l[2] < before.fold!) }
+        : { height: m.height, links: m.links }),
+    })
+    expect({ width, path, frame, shifts }).toEqual({ width, path, frame, shifts: [] })
+    // A link may land a sub-pixel off where it was (rounded, 1 px): Chrome counts no shift under 3.
+    const was = kept(before)
+    const now = kept(after)
+    const near = now.links.map((l, i) => {
+      const o = was.links[i]
+      return o &&
+        l[0] === o[0] &&
+        [1, 2, 3].every((k) => Math.abs(Number(l[k]) - Number(o[k])) <= 1)
+        ? o
+        : l
+    })
+    expect({ ...now, links: near }).toEqual(was)
+  } finally {
+    await ctx.close()
+  }
+}
 
 run(
   'footer.js takes the footer over at 390 and 1280 without moving anything',
   async () => {
+    const ranked = rankedFrame(footerOf((await send('/')).body))
     const browser = await chromium.launch({ executablePath: chrome!, args: ['--no-sandbox'] })
     try {
-      const base = `http://127.0.0.1:${port}`
-      for (const width of [390, 1280]) {
-        for (const path of ['/', '/play/vibe-heroes', '/play']) {
-          const ctx = await browser.newContext({ viewport: { width, height: 844 } })
-          // Nothing leaves this machine, and nothing out there answers (the Frame's data, the network's pulse): their
-          // own redraws are openvibe-shared's, whoever printed the footer; what is measured is the takeover.
-          await ctx.route(
-            (u) => u.origin !== base,
-            () => undefined,
-          )
-          const page = await ctx.newPage()
-          await page.addInitScript(WATCH_SHIFTS)
-          // footer.js is held back until the server's footer is on the screen, then let through.
-          const held: Route[] = []
-          await page.route('**/shared/footer.js*', (r) => void held.push(r))
-          await page.goto(base + path, { waitUntil: 'commit' })
-          await page.waitForFunction(
-            `document.readyState !== 'loading' && !!document.querySelector('#ov-footer a')`,
-          )
-          // The marks are drawn by openvibe-shared's ov-mark.js, which the navbar brings (frame.js starts the navbar
-          // with the footer): drawn here first, so what is measured is the takeover alone.
-          await page.addScriptTag({ url: '/shared/ov-mark.js' })
-          await page.waitForFunction(
-            `!document.querySelector('#ov-footer .ov-mark:not([data-ov])')`,
-          )
-          await page.waitForTimeout(300)
-          const before = await page.evaluate<Measured>(MEASURE)
-          expect(held.length).toBe(1)
-          expect(before.live).toBe(false)
-          expect(before.links.length).toBeGreaterThan(5)
-          for (const r of held) await r.continue()
-          await page.waitForFunction(
-            `document.getElementById('ov-footer').hasAttribute('data-ovf-live')`,
-          )
-          await page.waitForTimeout(300)
-          const after = await page.evaluate<Measured>(MEASURE)
-          const shifts = (await page.evaluate<Shift[]>('window.__shifts')).filter(
-            (s) => s.at >= before.now,
-          )
-          const kept = (m: Measured) => ({
-            width,
-            path,
-            margin: m.margin,
-            width_: m.width,
-            // On a phone footer.js folds the network's columns (openvibe-shared's design: the server writes them open,
-            // so nothing is hidden without a script); everything above the first fold stays where it was.
-            ...(width < 560 && before.fold !== null
-              ? { links: m.links.filter((l) => l[2] < before.fold!) }
-              : { height: m.height, links: m.links }),
-          })
-          expect({ width, path, shifts }).toEqual({ width, path, shifts: [] })
-          // A link may land a sub-pixel off where it was (rounded, 1 px): Chrome counts no shift under 3.
-          const was = kept(before)
-          const now = kept(after)
-          const near = now.links.map((l, i) => {
-            const o = was.links[i]
-            return o &&
-              l[0] === o[0] &&
-              [1, 2, 3].every((k) => Math.abs(Number(l[k]) - Number(o[k])) <= 1)
-              ? o
-              : l
-          })
-          expect({ ...now, links: near }).toEqual(was)
-          await ctx.close()
-        }
-      }
+      for (const width of [390, 1280])
+        for (const path of ['/', '/play/vibe-heroes', '/play'])
+          await takeover(browser, width, path, 'cold', ranked)
     } finally {
       await browser.close()
     }
   },
   120_000,
+)
+
+run(
+  'warm-frame-keeps-printed-link-order-and-boxes: a ranked Frame in the browser, or arriving, moves no link',
+  async () => {
+    const ranked = rankedFrame(footerOf((await send('/')).body))
+    const browser = await chromium.launch({ executablePath: chrome!, args: ['--no-sandbox'] })
+    try {
+      for (const width of [390, 1280])
+        for (const path of ['/', '/worlds', '/play'])
+          for (const frame of ['warm', 'landing'] as const)
+            await takeover(browser, width, path, frame, ranked)
+    } finally {
+      await browser.close()
+    }
+  },
+  180_000,
 )

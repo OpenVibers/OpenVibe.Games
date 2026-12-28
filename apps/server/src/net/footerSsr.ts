@@ -120,7 +120,9 @@ export function withServerFooter(html: string, place: FooterPlace): string {
     const cfg = frameFooterConfig(page, place)
     if (!cfg) return html
     try {
-      // Its stylesheet's ?v= is the pinned file's own hash, the one /shared/ serves for a year (sharedAssets.ts).
+      // Its stylesheet's ?v= is the pinned file's own hash, the one /shared/ serves for a year (sharedAssets.ts). No
+      // Frame here, so openvibe-shared's own directory and order: frame.js takes it over with that same empty Frame,
+      // never the browser's ranked one (SERVER_FRAME there).
       printed = footer.ssr({ ...cfg, path: where.pathname })
     } catch {
       return html
