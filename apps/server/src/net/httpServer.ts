@@ -36,6 +36,7 @@ import { resolveClientAddress } from './clientAddress.js'
 import { sendNotFound, type NotFoundLink } from './notFound.js'
 import { versionSharedRefs } from './sharedAssets.js'
 import { withLookBoot } from './lookBoot.js'
+import { useFrameScript, withServerFooter } from './footerSsr.js'
 import { gameViewHtml, playGameOf } from './gameViews.js'
 import { discoveryHandler, gamesFeedHead, homeJsonLdTags, jsonLdTagsOf, type FeedWorld } from './discovery.js'
 import {
@@ -62,8 +63,9 @@ function sendPage(
   body: string,
   headers: Record<string, string>,
 ): void {
-  // Every client-build page goes out here: the visitor's colours first in <head> (lookBoot.ts).
-  body = withLookBoot(body)
+  // Every client-build page goes out here: its footer printed (footerSsr.ts), the visitor's colours first in <head>
+  // (lookBoot.ts).
+  body = withLookBoot(withServerFooter(body, { host: req.headers.host, url: req.url ?? '/' }))
   const etag = `W/"${createHash('sha256').update(body).digest('base64url').slice(0, 22)}"`
   const known = String(req.headers['if-none-match'] ?? '').split(/,\s*/)
   if (known.includes(etag) || known.includes('*')) {
@@ -297,6 +299,8 @@ export function createHttpServer(
   mapPathFor?: (place: string | undefined) => string | undefined,
 ): Server {
   const root = staticDir ? resolve(staticDir) : null
+  // The footer every page prints comes from the frame.js this build serves.
+  if (root) useFrameScript(join(root, 'frame.js'))
   // The agent layer (openvibe-shared/agent-layer): the Markdown twins of the public pages render through the
   // same builders the HTML routes use, so a twin cannot drift from its page.
   const agentCtx: AgentContext = {
@@ -1027,7 +1031,14 @@ export function createHttpServer(
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-cache',
       })
-      res.end(withLookBoot(gameViewHtml(casualPageHtml(page, casualId), casualId, playQuery)))
+      res.end(
+        withLookBoot(
+          withServerFooter(gameViewHtml(casualPageHtml(page, casualId), casualId, playQuery), {
+            host: req.headers.host,
+            url: req.url ?? '/',
+          }),
+        ),
+      )
       return
     }
     if (url === '/casual.html') {
