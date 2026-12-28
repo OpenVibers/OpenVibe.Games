@@ -13,11 +13,7 @@ import type {
 import type { IdentityRepository, MediaMirrorRepository, ModRepository } from '../repositories.js'
 import { idList } from './sqlUtils.js'
 import { eraseCasual, exportCasual, moveCasualSaves } from './casualData.js'
-import {
-  eraseCreatorWorlds,
-  exportCreatorWorlds,
-  exportWorldTeams,
-} from './creatorWorlds.js'
+import { eraseCreatorWorlds, exportCreatorWorlds, exportWorldTeams } from './creatorWorlds.js'
 import { eraseCreatorAssets, exportCreatorAssets } from './creatorAssets.js'
 
 /** The character places of one account, in order (protocol MAX_CHARACTERS). */
@@ -165,6 +161,12 @@ export function createIdentityRepository(db: Db): IdentityRepository {
       const gameHauls = await db.many<Record<string, unknown>>(
         sql`SELECT extraction_id, player_name, score, finished_at, world_version FROM game_hauls WHERE account_key = ${subject} ORDER BY finished_at`,
       )
+      // Surf time trials (migration 0018): every kept run with its ghost track (gzipped, base64), no account key.
+      const surfRuns = await db.many<Record<string, unknown>>(
+        sql`SELECT id, map_id, player_name, time_ms, splits, is_pb, created_at, runtime, map_digest,
+              replace(encode(track, 'base64'), chr(10), '') AS track_gzip_base64
+            FROM surf_runs WHERE account_key = ${subject} ORDER BY map_id, created_at, id`,
+      )
       const casual = await exportCasual(db, subject)
       const creatorWorlds = await exportCreatorWorlds(db, subject)
       const creatorWorldTeams = await exportWorldTeams(db, subject)
@@ -176,6 +178,7 @@ export function createIdentityRepository(db: Db): IdentityRepository {
         gameBestScores,
         gameAchievements,
         gameHauls,
+        surfRuns,
         casualSaves: casual.saves,
         casualLedger: casual.ledger,
         creatorWorlds,
@@ -191,6 +194,7 @@ export function createIdentityRepository(db: Db): IdentityRepository {
           characters: 0,
           structures_unowned: 0,
           identity_rows: 0,
+          surf_runs: 0,
           casual_saves: 0,
           creator_worlds: 0,
           creator_assets: 0,
@@ -217,6 +221,10 @@ export function createIdentityRepository(db: Db): IdentityRepository {
           sql`DELETE FROM game_round_results WHERE account_key IN (${idList(subjects)})`,
         )
         await db.exec(sql`DELETE FROM game_hauls WHERE account_key IN (${idList(subjects)})`)
+        // Surf runs carry the player's name onto the boards; they go with the account, so do its world records.
+        out.surf_runs = await db.exec(
+          sql`DELETE FROM surf_runs WHERE account_key IN (${idList(subjects)})`,
+        )
         out.casual_saves = await eraseCasual(db, subjects)
         out.creator_worlds = await eraseCreatorWorlds(db, subjects)
         out.creator_assets = await eraseCreatorAssets(db, subjects)

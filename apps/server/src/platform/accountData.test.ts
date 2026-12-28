@@ -2,8 +2,10 @@ import { WORLD_VERSIONS_KEPT, createCreatorWorldStore } from '@openvibe/persiste
 import { openTestStore } from '@openvibe/persistence/testing'
 import { createConsoleLogger } from '@openvibe/shared'
 import { createRequire } from 'node:module'
+import { gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { createAccountData, creatorWorldsFile, type AccountEvent } from './accountData.js'
+import { PgSurfRecords, ghostOfRun } from './surfRuns.js'
 
 /**
  * Account export and deletion in Games (roadmap WS-B task 7, ADR-033):
@@ -118,6 +120,7 @@ describe('account export and deletion (ADR-033)', () => {
     expect(conf.body.erased).toEqual({
       characters: 2,
       identity_rows: 0,
+      surf_runs: 0,
       casual_saves: 0,
       creator_worlds: 0,
       creator_assets: 0,
@@ -223,5 +226,95 @@ describe('account export and deletion (ADR-033)', () => {
     expect(w1?.versions.map((v) => v.map)).toEqual([big(2), null])
     expect(w1?.versions[1]?.map_left_out).toBe(true)
     expect(w2?.versions[0]?.map).toEqual(big(3))
+  })
+})
+
+describe('surf runs and the account (ADR-033)', () => {
+  const MAP = 'surf_lagoon'
+  const surfRun = (accountKey: string, playerName: string, timeMs: number, createdAt: number) => ({
+    id: `run-${playerName}-${createdAt}`,
+    mapId: MAP,
+    accountKey,
+    playerName,
+    timeMs,
+    splits: [timeMs],
+    track: Array.from({ length: 4 }, (_, i) => ({ tick: 100 + i, x: i, y: 1, z: 0, yaw: 0 })),
+    tickRate: 30,
+    startedTick: 100,
+    finishedTick: 103,
+    startFrac: 0,
+    finishFrac: 0,
+    fails: 0,
+    createdAt,
+    runtime: 'openvibe-browser',
+    mapDigest: null,
+  })
+
+  it("puts the person's surf runs in their export and takes them, and their world record, off the boards with the account", async () => {
+    const store = await openTestStore()
+    const surf = new PgSurfRecords(store.db)
+    await surf.record(surfRun(DANA, 'Dana', 11_000, 1))
+    await surf.record(surfRun(DANA, 'Dana', 12_000, 2))
+    await surf.record(surfRun(OLD, 'Dana old', 13_000, 3))
+    await surf.record(surfRun(OTTO, 'Otto', 15_000, 4))
+    const sent: { path: string; body: Record<string, unknown> }[] = []
+    const data = createAccountData({
+      db: store.db,
+      identity: store.identity,
+      send: async (path, body) => {
+        sent.push({ path, body: body as Record<string, unknown> })
+        return { ok: true, status: 200 }
+      },
+      closeSessions: async () => undefined,
+      log,
+    })
+
+    expect(
+      await data.apply(
+        ev('network.account.export_requested', {
+          export_id: 'exp_01J8Z3Q4R5S6T7V8W9X0Y1Z2H0',
+          subject: DANA,
+        }),
+      ),
+    ).toBe('exported')
+    expect(validate('network.account-export-part@1', sent[0]!.body).valid).toBe(true)
+    const files = sent[0]!.body.files as { name: string; content: unknown }[]
+    const runs = files.find((f) => f.name === 'surf-runs.json')?.content as Record<
+      string,
+      unknown
+    >[]
+    // Only this person's runs, oldest first, with their ghost and without the account key.
+    expect(runs.map((r) => [r.player_name, r.time_ms, r.is_pb])).toEqual([
+      ['Dana', 11_000, true],
+      ['Dana', 12_000, false],
+    ])
+    expect(runs[0]).toMatchObject({ map_id: MAP, runtime: 'openvibe-browser', splits: [11_000] })
+    expect(runs[0]).not.toHaveProperty('account_key')
+    const ghost = ghostOfRun({
+      track: gunzipSync(Buffer.from(String(runs[0]!.track_gzip_base64), 'base64')),
+    })
+    expect(ghost.samples).toHaveLength(4)
+
+    expect(
+      await data.apply(
+        ev('network.account.deleted', {
+          deletion_id: 'del_01J8Z3Q4R5S6T7V8W9X0Y1Z2J1',
+          subject: DANA,
+          aliases: [OLD],
+        }),
+      ),
+    ).toBe('erased')
+    expect((sent[1]!.body.erased as Record<string, number>).surf_runs).toBe(3)
+    // The board and the world record are Otto's now; his run stays as it was.
+    expect((await surf.topRuns(MAP)).map((r) => r.name)).toEqual(['Otto'])
+    expect((await surf.maps()).find((m) => m.id === MAP)).toMatchObject({
+      records: 1,
+      wrMs: 15_000,
+      wrHolder: 'Otto',
+    })
+    expect(await surf.pbMs(MAP, OTTO)).toBe(15_000)
+    expect(await surf.pbMs(MAP, DANA)).toBeNull()
+    expect(await surf.ghostBytes(MAP, 'pb', DANA)).toBeNull()
+    await store.close()
   })
 })

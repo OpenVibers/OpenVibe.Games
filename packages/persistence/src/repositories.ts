@@ -76,6 +76,8 @@ export interface IdentityRepository {
     gameBestScores: Record<string, unknown>[]
     gameAchievements: Record<string, unknown>[]
     gameHauls: Record<string, unknown>[]
+    /** Surf time-trial runs (migration 0018), each with its ghost track; without the account key. */
+    surfRuns: Record<string, unknown>[]
     /** Casual-kit saves (plan T22) and their ledger. */
     casualSaves: Record<string, unknown>[]
     casualLedger: Record<string, unknown>[]
@@ -90,13 +92,14 @@ export interface IdentityRepository {
   }>
   /**
    * Erase these subjects (a deleted account and the accounts merged into it; ADR-033), in one transaction: their
-   * characters and adoption rows go; the structures their characters built stay in the world without an owner.
+   * characters, adoption rows, game progress and surf runs go; the structures their characters built stay in the world without an owner.
    * Returns counts.
    */
   eraseSubjects(subjects: string[]): Promise<{
     characters: number
     structures_unowned: number
     identity_rows: number
+    surf_runs: number
     casual_saves: number
     creator_worlds: number
     creator_assets: number
