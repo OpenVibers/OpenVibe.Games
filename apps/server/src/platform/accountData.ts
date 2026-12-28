@@ -5,11 +5,13 @@
  * took the part or the confirmation, so a failure is redelivered without erasing twice.
  *
  *   network.account.export_requested  Games' part (POST /internal/account-exports/:id/parts, service token):
- *                                     characters.json (without the account key) and structures.json, and
+ *                                     characters.json (without the account key) and structures.json, the
+ *                                     game progress files, surf-runs.json (the person's surf runs and ghosts), and
  *                                     creator-worlds.json: the person's worlds with their kept published versions,
  *                                     maps included within the part's size budget (creatorWorldsFile).
  *   network.account.deleted           the person's game sessions are closed first (each close saves its character),
- *                                     then store.identity.eraseSubjects removes their characters and adoption rows;
+ *                                     then store.identity.eraseSubjects removes their characters, adoption rows,
+ *                                     game progress and surf runs (so their name leaves the surf boards);
  *                                     their structures stay in the world without an owner. Games then confirms
  *                                     with counts.
  */
@@ -127,6 +129,7 @@ export function createAccountData(opts: {
           ? [{ name: 'game-achievements.json', content: data.gameAchievements }]
           : []),
         ...(data.gameHauls.length ? [{ name: 'game-hauls.json', content: data.gameHauls }] : []),
+        ...(data.surfRuns.length ? [{ name: 'surf-runs.json', content: data.surfRuns }] : []),
         ...(data.casualSaves.length
           ? [{ name: 'casual-saves.json', content: data.casualSaves }]
           : []),
