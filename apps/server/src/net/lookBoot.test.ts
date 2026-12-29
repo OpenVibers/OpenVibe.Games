@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { request, type Server } from 'node:http'
+import { createRequire } from 'node:module'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -22,7 +23,7 @@ import { sessionHandoffHtml } from './sso.js'
 
 /**
  * The visitor's colours at the first paint (the owner, 12-25: openvibe.games flashed the fallback blue when he came from
- * another site). Every page the server sends carries first-paint assets (legacy look-boot on an older pin) once, first in <head>; and a real Chrome
+ * another site). Every page the server sends carries first-paint assets (legacy look-boot on an older pin) once, first in <head> (or, in a head Shared draws itself, where Shared puts them); and a real Chrome
  * whose scripts are all held back paints, on the second visit, the colours the first visit finished with.
  */
 
@@ -118,13 +119,31 @@ function bootPlace(html: string): { count: number; first: boolean } {
     ...opening.matchAll(/<script\b[^>]*src="\/shared\/theme-first\.js\?v=[^"]+"[^>]*>/g),
   ]
   const styles = /<style\b|<link\b[^>]*rel="stylesheet"/i.exec(opening)
+  // A head Shared draws itself (shell.page, legal.js from 4.576) carries shell.firstPaint() after the page's own
+  // critical CSS and stylesheets, where docs/first-paint.md puts it (the season sheet sits on html:root, so it beats a
+  // site's :root; every head stylesheet holds the first paint). There it counts as first when no script file the
+  // parser waits on comes before it.
+  const own = sharedFirstPaint()
+  const at = own ? opening.indexOf(own) : -1
+  const blocking = [
+    ...opening.slice(0, Math.max(at, 0)).matchAll(/<script\b[^>]*\ssrc=[^>]*>/gi),
+  ].filter((m) => !/\s(?:defer|async)\b|type="module"/i.test(m[0]))
+  const sharedHead = at >= 0 && seasons[0]?.index === at && blocking.length === 0
   const first =
     seasons.length === 1 &&
     firsts.length === 1 &&
-    styles?.index === seasons[0]!.index &&
+    (styles?.index === seasons[0]!.index || sharedHead) &&
     seasons[0]!.index! < firsts[0]!.index! &&
     !/\b(?:defer|async)\b/.test(firsts[0]![0])
   return { count: seasons.length === firsts.length ? firsts.length : -1, first }
+}
+
+/** Shared's own first-paint block, as its shell and legal pages put it in their heads (null before 4.575). */
+function sharedFirstPaint(): string | null {
+  const shell = createRequire(import.meta.url)('openvibe-shared/shell') as {
+    firstPaint?: () => string
+  }
+  return typeof shell.firstPaint === 'function' ? shell.firstPaint() : null
 }
 
 // A return address that reads "<head>" (the review, 12-25: the boot went into the Continue link and sent the visitor
@@ -263,6 +282,29 @@ describe('every page the server sends paints the look first', () => {
       .map((n) => n.slice(0, -5))
       .sort()
     expect(shipped).toEqual(covered.sort())
+  })
+
+  it("Shared's own head counts only with no blocking script file before its first-paint files", () => {
+    const own = sharedFirstPaint()
+    expect(own).toContain('/shared/theme-season.css?v=')
+    const page = (before: string) =>
+      withLookBoot(
+        `<!doctype html><html><head><style>html{background:#0a0f1c}</style>${before}${own}</head></html>`,
+      )
+    expect(bootPlace(page(''))).toEqual({ count: 1, first: true })
+    expect(bootPlace(page('<link rel="stylesheet" href="/site.css">'))).toEqual({
+      count: 1,
+      first: true,
+    })
+    expect(bootPlace(page('<script src="/site.js" defer></script>'))).toEqual({
+      count: 1,
+      first: true,
+    })
+    expect(bootPlace(page('<script src="/site.js"></script>'))).toEqual({ count: 1, first: false })
+    // A season sheet of its own ahead of Shared's block is a second one, not a first.
+    expect(
+      bootPlace(page(`<link rel="stylesheet" href="/shared/theme-season.css?v=x">`)).count,
+    ).toBe(-1)
   })
 
   it('a page that has it already keeps one', () => {
