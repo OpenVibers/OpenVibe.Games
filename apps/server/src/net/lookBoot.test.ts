@@ -15,14 +15,14 @@ import type { SteamCatalog } from '../steam/steamCatalog.js'
 import { createSteamRoutes } from '../steam/steamPage.js'
 import { createWorldPage } from '../worlds/worldPage.js'
 import { createHttpServer } from './httpServer.js'
-import { LOOK_BOOT, LOOK_BOOT_TAG, withLookBoot } from './lookBoot.js'
+import { LOOK_BOOT, LOOK_BOOT_TAG, lookBootTag, withLookBoot } from './lookBoot.js'
 import { handleResultPage } from './resultPage.js'
 import { sharedAssetsHandler } from './sharedAssets.js'
 import { sessionHandoffHtml } from './sso.js'
 
 /**
  * The visitor's colours at the first paint (the owner, 12-25: openvibe.games flashed the fallback blue when he came from
- * another site). Every page the server sends carries openvibe-shared/look-boot once, first in <head>; and a real Chrome
+ * another site). Every page the server sends carries first-paint assets (legacy look-boot on an older pin) once, first in <head>; and a real Chrome
  * whose scripts are all held back paints, on the second visit, the colours the first visit finished with.
  */
 
@@ -98,12 +98,33 @@ function send(
  * doctype). Only the page's opening counts: a "<head>" further on is a visitor's text, not the page's head.
  */
 function bootPlace(html: string): { count: number; first: boolean } {
-  const count = html.split(LOOK_BOOT).length - 1
+  const tag = lookBootTag()
+  const modern = tag !== LOOK_BOOT_TAG
   const head =
     /^\s*<!doctype html>\s*(?:<html(?:\s[^>]*)?>\s*)?<head(?:\s[^>]*)?>/i.exec(html) ??
     /^\s*<!doctype html>/i.exec(html)
-  const first = !!head && html.slice(head[0].length).startsWith(LOOK_BOOT_TAG)
-  return { count, first }
+  if (!modern) {
+    return {
+      count: html.split(LOOK_BOOT).length - 1,
+      first: !!head && html.slice(head[0].length).startsWith(LOOK_BOOT_TAG),
+    }
+  }
+  const end = html.indexOf('</head>')
+  const opening = head ? html.slice(head[0].length, end < 0 ? undefined : end) : ''
+  const seasons = [
+    ...opening.matchAll(/<link\b[^>]*href="\/shared\/theme-season\.css\?v=[^"]+"[^>]*>/g),
+  ]
+  const firsts = [
+    ...opening.matchAll(/<script\b[^>]*src="\/shared\/theme-first\.js\?v=[^"]+"[^>]*>/g),
+  ]
+  const styles = /<style\b|<link\b[^>]*rel="stylesheet"/i.exec(opening)
+  const first =
+    seasons.length === 1 &&
+    firsts.length === 1 &&
+    styles?.index === seasons[0]!.index &&
+    seasons[0]!.index! < firsts[0]!.index! &&
+    !/\b(?:defer|async)\b/.test(firsts[0]![0])
+  return { count: seasons.length === firsts.length ? firsts.length : -1, first }
 }
 
 // A return address that reads "<head>" (the review, 12-25: the boot went into the Continue link and sent the visitor
@@ -221,7 +242,7 @@ describe('every page the server sends paints the look first', () => {
   it('a page that opens without <head> gets it after the doctype, never in a "<head>" further on', () => {
     const page = '<!doctype html><title>t</title><a href="/w?q=<head>">Go</a>'
     expect(withLookBoot(page)).toBe(
-      `<!doctype html>${LOOK_BOOT_TAG}<title>t</title><a href="/w?q=<head>">Go</a>`,
+      `<!doctype html>${lookBootTag()}<title>t</title><a href="/w?q=<head>">Go</a>`,
     )
     expect(withLookBoot(withLookBoot(page))).toBe(withLookBoot(page))
   })
@@ -251,7 +272,7 @@ describe('every page the server sends paints the look first', () => {
     expect(withLookBoot(once)).toBe(once)
     expect(
       withLookBoot('<!doctype html><html><head lang="en"><header></header></head></html>'),
-    ).toContain(`<head lang="en">${LOOK_BOOT_TAG}<header>`)
+    ).toContain(`<head lang="en">${lookBootTag()}<header>`)
   })
 })
 
@@ -340,10 +361,13 @@ run(
           expect(finished.accent).not.toBe('#3b82f6')
           expect(finished.bg).not.toBe('')
 
-          // The second visit: every script file is held (never answered), so only what is inline in the page runs.
+          // The second visit: hold deferred files, not the first-paint script on a newer Shared release.
           const held: Route[] = []
           await page.route('**/*', (r) =>
-            r.request().resourceType() === 'script' ? void held.push(r) : r.fallback(),
+            r.request().resourceType() === 'script' &&
+            !r.request().url().includes('/shared/theme-first.js')
+              ? void held.push(r)
+              : r.fallback(),
           )
           await page.goto(base + path, { waitUntil: 'commit' })
           await page.waitForFunction(`document.readyState !== 'loading'`)
