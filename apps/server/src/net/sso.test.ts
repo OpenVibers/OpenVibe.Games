@@ -12,7 +12,7 @@ import {
   sessionHandoffHtml,
   withSsoNone,
 } from './sso.js'
-import { LOOK_BOOT_TAG } from './lookBoot.js'
+import { lookBootTag } from './lookBoot.js'
 
 /** An unsigned-but-well-formed JWT carrying `claims` (the Network checks signatures, not us). */
 function fakeJwt(claims: unknown): string {
@@ -145,7 +145,7 @@ describe('cookies + handoff', () => {
   it('handoff page escapes the destination', () => {
     const html = sessionHandoffHtml('t"</script>', 'account', '/play"><x')
     // Exactly one </script> besides the look boot's: the real closing tag, never one smuggled in a value.
-    expect(html.replace(LOOK_BOOT_TAG, '').split('</script>').length).toBe(2)
+    expect(html.replace(lookBootTag(), '').split('</script>').length).toBe(2)
     expect(html).toContain('\\u003c/script>')
     expect(html).toContain('&quot;')
   })
