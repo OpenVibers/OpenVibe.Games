@@ -329,8 +329,12 @@ function checkbox(label: string, checked: boolean): [HTMLLabelElement, HTMLInput
 /** The scripts editor for one of your worlds: each script's name, hooks, what it may do and its code, then Save. */
 async function openScripts(world: World): Promise<void> {
   let data: { scripts: WorldScript[]; running: boolean; limits: { mods: number } }
+  // The list is read with its revision (ETag) and saved carrying it (If-Match): a change that lands while this sheet
+  // is open — another editor's save, a version put back — is refused by the server instead of being overwritten by
+  // the list this sheet read before it.
+  const seen: Read = { etag: null }
   try {
-    data = await api(`/api/worlds/${world.id}/scripts`)
+    data = await api(`/api/worlds/${world.id}/scripts`, {}, seen)
   } catch (err) {
     mineStatus.textContent = err instanceof Error ? err.message : 'Scripts could not be loaded.'
     return
@@ -408,10 +412,25 @@ async function openScripts(world: World): Promise<void> {
           const scripts = rows
             .map((read) => read())
             .map((s) => ({ ...s, entry: `${s.id || 'main'}.js` }))
-          await api(`/api/worlds/${world.id}/scripts`, {
-            method: 'PUT',
-            body: JSON.stringify({ scripts }),
-          })
+          // No revision, no blind write: a list that cannot be checked for changes is not overwritten.
+          const revision = seen.etag
+          if (!revision)
+            throw new Error(
+              "Nothing was saved: this world's scripts could not be checked for changes just now. Open Scripts again and save.",
+            )
+          const saved: Read = { etag: null }
+          await api(
+            `/api/worlds/${world.id}/scripts`,
+            {
+              method: 'PUT',
+              headers: { 'if-match': revision },
+              body: JSON.stringify({ scripts }),
+            },
+            saved,
+          )
+          // A save that went through answers the revision of the list it stored, so the next save in this sheet is
+          // checked against that one (a refused save leaves the sheet on the revision it read).
+          seen.etag = saved.etag
           status.textContent = data.running
             ? 'Saved. Anyone in the world now was asked to join again; the new scripts run from the next join.'
             : 'Saved. Scripts are kept with your world and run once this server switches creator scripts on.'
