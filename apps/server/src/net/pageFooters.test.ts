@@ -142,7 +142,8 @@ describe('the round result and AI-match pages have the footer with every site in
       expect(r.body.indexOf('<footer id="ov-footer"')).toBeGreaterThan(r.body.indexOf('</main>'))
       expect(r.body.indexOf('</footer>')).toBeLessThan(r.body.indexOf('</body>'))
       expect(r.body).toContain('<script src="/shared/footer.js" defer></script>')
-      expect(r.body).toContain(`OpenVibeFooter.init(${JSON.stringify(GAME_FOOTER)})`)
+      expect(r.body).toContain(`var c = ${JSON.stringify(GAME_FOOTER)};`)
+      expect(r.body).toContain('OpenVibeFooter.init(c)')
       mode = 'ok'
     },
   )
@@ -162,7 +163,7 @@ describe('the round result and AI-match pages have the footer with every site in
       const fresh = await import('./footerSsr.js')
       const failed = fresh.gameFooter()
       expect(failed.startsWith(EMPTY_FOOTER)).toBe(true)
-      expect(failed).toContain('OpenVibeFooter.init(')
+      expect(failed).toContain('OpenVibeFooter.init(c)')
       spy.mockRestore()
       expect(footerOf(fresh.gameFooter())).toContain('data-ovf-site')
     } finally {
@@ -236,6 +237,90 @@ run(
                 links: true,
               })
             }
+          } finally {
+            await ctx.close()
+          }
+        }
+    } finally {
+      await browser.close()
+    }
+  },
+  120_000,
+)
+
+/**
+ * A visitor's browser holds the Network's Frame ranked by its own use (ov_frame_v2: Chat before Community, Play as the
+ * first group), or the first fetch of it lands after the page is up. footer.js must take over the footer the server
+ * printed with the printed Frame, as frame.js does on the client's pages (SERVER_FRAME): otherwise it redraws it from
+ * the ranked one and the links swap under the reader.
+ */
+run(
+  'the ranked Frame in the browser, or arriving late, does not reorder the printed footer',
+  async () => {
+    const order = `[...document.querySelectorAll('#ov-footer [data-ovf-site]')].map((a) => a.getAttribute('data-ovf-site'))`
+    const printed = (await get(`/ai-matches/${MATCH}`)).body
+    const ids = [...footerOf(printed).matchAll(/data-ovf-site="([^"]+)"/g)].map((m) => m[1]!)
+    const nav = [
+      ...footerOf(printed).matchAll(/<a href="(https:[^"]+)" data-ovf-site="([^"]+)"/g),
+    ].map((m) => ({ id: m[2]!, url: m[1]!, name: m[2]!, group: 'play' }))
+    const community = nav.findIndex((n) => n.id === 'community')
+    const chat = nav.findIndex((n) => n.id === 'chat')
+    expect(community).toBeGreaterThanOrEqual(0)
+    expect(chat).toBeGreaterThan(community)
+    ;[nav[community], nav[chat]] = [nav[chat]!, nav[community]!]
+    const ranked = {
+      nav,
+      groups: [{ id: 'play', name: 'Play' }],
+      footer: { discover: [], popular: [], legal: null, blurb: '' },
+    }
+    const browser = await chromium.launch({ executablePath: chrome!, args: ['--no-sandbox'] })
+    try {
+      for (const frame of ['warm', 'landing'] as const)
+        for (const path of [`/result/${encodeURIComponent(ROUND)}`, `/ai-matches/${MATCH}`]) {
+          const ctx = await browser.newContext({ viewport: { width: 1280, height: 844 } })
+          try {
+            let frameAsked = 0
+            await ctx.route(/^https?:\/\/(?!127\.0\.0\.1)/, (r) => {
+              const u = new URL(r.request().url())
+              if (
+                frame === 'landing' &&
+                u.pathname === '/api/frame' &&
+                u.searchParams.has('host')
+              ) {
+                frameAsked++
+                return r.fulfill({
+                  status: 200,
+                  contentType: 'application/json',
+                  headers: { 'access-control-allow-origin': '*' },
+                  body: JSON.stringify(ranked),
+                })
+              }
+              return r.abort()
+            })
+            const page = await ctx.newPage()
+            if (frame === 'warm')
+              await page.addInitScript(
+                `localStorage.setItem('ov_frame_v2', JSON.stringify({ at: Date.now(), host: location.hostname, data: ${JSON.stringify(ranked)} }))`,
+              )
+            await page.goto(`http://127.0.0.1:${port}${path}`, { waitUntil: 'load' })
+            await page.waitForFunction(
+              `document.getElementById('ov-footer').hasAttribute('data-ovf-live')`,
+            )
+            // The ranked Frame is really there (read from the browser, or fetched now), so a footer drawn from it
+            // would show Chat first.
+            if (frame === 'landing') await page.evaluate(`window.OpenVibeFrame.refresh()`)
+            const held = await page.evaluate<string[]>(
+              `JSON.parse(localStorage.getItem('ov_frame_v2') || '{"data":{"nav":[]}}').data.nav.map((n) => n.id)`,
+            )
+            expect(held.indexOf('chat')).toBeLessThan(held.indexOf('community'))
+            if (frame === 'landing') expect(frameAsked).toBeGreaterThan(0)
+            // Whatever footer.js redraws on the Frame's first answer has run by the next task.
+            await page.evaluate(`new Promise((r) => setTimeout(r, 0))`)
+            expect({ frame, path, order: await page.evaluate<string[]>(order) }).toEqual({
+              frame,
+              path,
+              order: ids,
+            })
           } finally {
             await ctx.close()
           }

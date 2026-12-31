@@ -147,7 +147,11 @@ export const GAME_FOOTER = {
   brandName: 'OpenVibe.Games',
   updates: '/updates',
 } as const
-const GAME_FOOTER_START = `<script src="/shared/footer.js" defer></script><script>window.addEventListener('DOMContentLoaded', function () { var f = document.getElementById('ov-footer'); if (window.OpenVibeFooter && f && !f.hasAttribute('data-ovf-live')) OpenVibeFooter.init(${JSON.stringify(GAME_FOOTER)}); });</script>`
+// A printed footer is taken over with the Frame it was printed from (none: openvibe-shared's own directory), as
+// frame.js does on the client's pages (SERVER_FRAME there): the visitor's ranked Frame (ov_frame_v2), or its first
+// fetch landing, would otherwise redraw it with the links swapped under the reader. The empty element (footer.ssr
+// threw) gets the ranked Frame as before.
+const GAME_FOOTER_START = `<script src="/shared/footer.js" defer></script><script>window.addEventListener('DOMContentLoaded', function () { var f = document.getElementById('ov-footer'); if (!window.OpenVibeFooter || !f || f.hasAttribute('data-ovf-live')) return; var c = ${JSON.stringify(GAME_FOOTER)}; if (f.querySelector('[data-ovf-site]')) c._frame = { nav: [], groups: [], footer: { discover: [], legal: null } }; OpenVibeFooter.init(c); });</script>`
 let gameFooterHtml: string | null = null
 
 /** The footer element, printed, then footer.js and its start, for the end of a page's body. */
