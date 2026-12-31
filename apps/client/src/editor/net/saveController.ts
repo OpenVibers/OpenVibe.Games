@@ -34,6 +34,11 @@ export interface SaveControllerOptions {
   setMessage: (m: string) => void
   /** Where the map is read and saved (default: the place's own map). */
   endpoints?: MapEndpoints
+  /**
+   * Why this save may not go out yet, or null when it may. A reason means
+   * nothing is sent and nothing local is marked saved.
+   */
+  saveRefusal?: () => string | null
 }
 
 export interface SaveController {
@@ -117,6 +122,11 @@ export function createSaveController(opts: SaveControllerOptions): SaveControlle
   }
 
   const save = async (): Promise<void> => {
+    const refusal = opts.saveRefusal?.() ?? null
+    if (refusal) {
+      setMessage(refusal)
+      return
+    }
     const token = tokenOf()
     setMessage('saving…')
     await uploadDirtyMasks()

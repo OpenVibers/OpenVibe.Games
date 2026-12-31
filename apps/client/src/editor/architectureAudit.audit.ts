@@ -203,6 +203,16 @@ describe('architecture audit: completed systems keep their guarantees', () => {
     expect((app.match(/withLock\(/g) ?? []).length).toBeGreaterThan(4)
   })
 
+  it('remembers what was changed while nobody could arbitrate', () => {
+    // The disconnected branch of the lock gate is offline editing by design,
+    // and the save publishes the whole document with no lock in the way: the
+    // ids it lets through must be remembered, and the save must ask first.
+    const app = fileText('apps/client/src/editor/editorApp.ts')
+    expect(app, 'withLock should remember offline edits').toContain('offlineEdits.note(')
+    expect(app, 'the save should ask before it publishes').toContain('saveRefusal')
+    expect(fileText('apps/client/src/editor/net/saveController.ts')).toContain('opts.saveRefusal')
+  })
+
   it('makes the harness probe obey the same gate', () => {
     // `groupMove` once bypassed withLock, which made the collaboration suite
     // prove nothing: it "moved" objects Bob was never granted.

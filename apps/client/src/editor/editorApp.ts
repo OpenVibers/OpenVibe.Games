@@ -76,6 +76,7 @@ import { PaintSurfaceRegistry } from './materials/paintSurfaceRegistry.js'
 import { buildShell } from './ui/editorShell.js'
 import { createEditorUi } from './ui/editorUi.js'
 import { createSaveController } from './net/saveController.js'
+import { createOfflineEdits } from './collaboration/offlineEdits.js'
 import { fetchMap, mapEndpoints } from './net/mapEndpoints.js'
 import { editorToken, ssoToken } from './net/editorToken.js'
 import { ActionRouter } from './input/actionRouter.js'
@@ -338,6 +339,9 @@ export async function bootEditor(): Promise<void> {
     else selection.replace(id)
   }
 
+  /** Ids changed while the socket was down: the save may not publish them yet. */
+  const offlineEdits = createOfflineEdits()
+
   /**
    * The gate every mutation goes through.
    *
@@ -354,9 +358,15 @@ export async function bootEditor(): Promise<void> {
     const wanted = ids.filter((id) => doc.has(id))
     if (wanted.length === 0) return false
     // No session means nobody to arbitrate with. Refusing to edit offline
-    // would make the editor unusable without a collaboration token, and
-    // there is no one whose work could be trampled.
-    if (!connection.connected() || connection.ownsAll(wanted)) {
+    // would make the editor unusable without a collaboration token, so the
+    // edit happens — and the ids are remembered, because the save publishes
+    // the whole document and locks never gate it.
+    if (!connection.connected()) {
+      offlineEdits.note(wanted)
+      then()
+      return true
+    }
+    if (connection.ownsAll(wanted)) {
       then()
       return true
     }
@@ -736,6 +746,7 @@ export async function bootEditor(): Promise<void> {
     history,
     bootRevision,
     onAdopt: (map) => {
+      offlineEdits.clear()
       doc.replaceFromRemote(map)
       registerCustomTextures(doc.textures() as MapTextureEntry[])
       history.rebase()
@@ -745,6 +756,7 @@ export async function bootEditor(): Promise<void> {
     paintSurfaces,
     setMessage: (m) => ui.setMessage(m),
     endpoints,
+    saveRefusal: () => offlineEdits.refusal(connection),
   })
 
   const connection = endpoints.collaboration
