@@ -664,6 +664,58 @@ describe('/api/worlds', () => {
     ).toEqual([])
   })
 
+  it('refuses a scripts save that carries what it read once a version put back changed the list', async () => {
+    const { call, calls } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Scripted' })).body.id)
+    const hello = {
+      format: 'games-quickjs@1',
+      id: 'hello',
+      version: '1.0.0',
+      entry: 'hello.js',
+      source: 'function onPlayerJoin(p) { emit("welcome", { id: p.id }) }',
+      capabilities: ['players.read', 'world.emit'],
+      hooks: ['onPlayerJoin'],
+    }
+    const used = { ...hello, id: 'welcome', entry: 'welcome.js' }
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    expect((await call('PUT', `/api/worlds/${id}/scripts`, 'kim', { scripts: [hello] })).status).toBe(200)
+
+    // The page reads the list, and then a version put back takes the script out before it writes.
+    const seen = await call('GET', `/api/worlds/${id}/scripts`, 'kim')
+    const map = String((await call('GET', `/api/worlds/${id}/map`, 'kim')).etag)
+    const putBack = await call('POST', `/api/worlds/${id}/versions/1/restore`, 'kim', undefined, {
+      'if-match': map,
+    })
+    expect(putBack.status).toBe(200)
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([])
+
+    // The write it built on the list it read is refused: the script just undone stays undone, and no world restarts.
+    const restarts = calls.scripts.length
+    const stale = await call(
+      'PUT',
+      `/api/worlds/${id}/scripts`,
+      'kim',
+      { scripts: [hello, used] },
+      { 'if-match': String(seen.etag) },
+    )
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ error: 'stale_scripts' })
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([])
+    expect(calls.scripts.length).toBe(restarts)
+
+    // Read again and the same save goes through on the list that is there now.
+    const now = await call('GET', `/api/worlds/${id}/scripts`, 'kim')
+    const ok = await call(
+      'PUT',
+      `/api/worlds/${id}/scripts`,
+      'kim',
+      { scripts: [used] },
+      { 'if-match': String(now.etag) },
+    )
+    expect(ok.status).toBe(200)
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([used])
+  })
+
   it('keeps a world whose players would start in the water a draft, and says how to fix it', async () => {
     const { call, calls } = await setup(2)
     const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Sea' })).body.id)

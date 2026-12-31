@@ -67,7 +67,12 @@ function token(): string {
   return cookie ? decodeURIComponent(cookie.slice('ovg_sso='.length)) : ''
 }
 
-async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** Where `api` leaves the reply's ETag, for a caller that writes back what it read (If-Match). */
+interface Read {
+  etag: string | null
+}
+
+async function api<T>(path: string, init: RequestInit = {}, read?: Read): Promise<T> {
   const auth = token()
   const resp = await fetch(path, {
     ...init,
@@ -77,6 +82,7 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...(init.headers as Record<string, string> | undefined),
     },
   })
+  if (read) read.etag = resp.headers.get('etag')
   if (resp.status === 204) return undefined as T
   const body = (await resp.json().catch(() => ({}))) as { error?: string; detail?: string }
   if (!resp.ok) throw new ApiError(resp.status, body.detail ?? body.error ?? `HTTP ${resp.status}`)
@@ -891,23 +897,50 @@ async function useAsset(asset: Asset): Promise<void> {
   }
   assetsStatus.textContent = `Adding “${asset.title}” to ${world.title}…`
   try {
-    const current = await api<{ scripts: WorldScript[]; limits: { mods: number } }>(
-      `/api/worlds/${world.id}/scripts`,
-    )
-    if (current.scripts.length >= current.limits.mods) {
-      assetsStatus.textContent = `${world.title} already has ${current.limits.mods} scripts, the most a world takes. Remove one in its Scripts first.`
-      return
+    // The list is read, then written back carrying the revision it was read at (If-Match): a change that lands in
+    // between — another editor saving, or a version put back — is refused by the server instead of overwritten, and
+    // then this reads the new list and tries again.
+    const read: Read = { etag: null }
+    const load = () =>
+      api<{ scripts: WorldScript[]; limits: { mods: number } }>(
+        `/api/worlds/${world.id}/scripts`,
+        {},
+        read,
+      )
+    let current = await load()
+    let used: { body: WorldScript } | null = null
+    let id = ''
+    for (let attempt = 1; ; attempt++) {
+      if (current.scripts.length >= current.limits.mods) {
+        assetsStatus.textContent = `${world.title} already has ${current.limits.mods} scripts, the most a world takes. Remove one in its Scripts first.`
+        return
+      }
+      // No revision, no blind write: a list that cannot be checked for changes is not overwritten.
+      const revision = read.etag
+      if (!revision)
+        throw new Error(
+          "Nothing was added: this world's scripts could not be checked for changes just now. Try again.",
+        )
+      // The asset is counted as used once, when the first attempt starts.
+      used ??= await api<{ body: WorldScript }>(`/api/assets/${asset.id}/use`, { method: 'POST' })
+      // Two scripts in a world never share a name: a second "welcome" becomes "welcome-2".
+      const taken = new Set(current.scripts.map((s) => s.id))
+      id = used.body.id
+      for (let n = 2; taken.has(id); n++) id = `${used.body.id.slice(0, 36)}-${n}`
+      const script = { ...used.body, id, entry: `${id}.js` }
+      try {
+        await api(`/api/worlds/${world.id}/scripts`, {
+          method: 'PUT',
+          headers: { 'if-match': revision },
+          body: JSON.stringify({ scripts: [...current.scripts, script] }),
+        })
+        break
+      } catch (err) {
+        // The list moved while this was adding to it: read the one that is there now (and its revision) and again.
+        if (!(err instanceof ApiError && err.status === 409) || attempt >= 3) throw err
+        current = await load()
+      }
     }
-    const used = await api<{ body: WorldScript }>(`/api/assets/${asset.id}/use`, { method: 'POST' })
-    // Two scripts in a world never share a name: a second "welcome" becomes "welcome-2".
-    const taken = new Set(current.scripts.map((s) => s.id))
-    let id = used.body.id
-    for (let n = 2; taken.has(id); n++) id = `${used.body.id.slice(0, 36)}-${n}`
-    const script = { ...used.body, id, entry: `${id}.js` }
-    await api(`/api/worlds/${world.id}/scripts`, {
-      method: 'PUT',
-      body: JSON.stringify({ scripts: [...current.scripts, script] }),
-    })
     await loadAssets(true)
     assetsStatus.textContent = `Added “${asset.title}” to ${world.title} as the script “${id}”. Change it in that world's Scripts.`
   } catch (err) {

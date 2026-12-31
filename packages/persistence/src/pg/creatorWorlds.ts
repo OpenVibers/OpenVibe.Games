@@ -152,6 +152,17 @@ export function mapRevision(map: unknown): string {
   return createHash('sha256').update(JSON.stringify(map)).digest('hex').slice(0, 24)
 }
 
+/**
+ * The revision of a world's stored scripts: a hash of the list as it is stored (the column is jsonb, so the same list
+ * always reads back the same way). A save that carries the revision it read is refused once the list has moved.
+ */
+export function scriptsRevision(scripts: unknown): string {
+  return createHash('sha256')
+    .update(JSON.stringify(Array.isArray(scripts) ? scripts : []))
+    .digest('hex')
+    .slice(0, 24)
+}
+
 /** `w` + ten base-36 characters (content's CREATOR_WORLD_ID). */
 export function newCreatorWorldId(): string {
   const bytes = randomBytes(10)
@@ -191,10 +202,17 @@ export interface CreatorWorldStore {
   /** The world's scripts as stored (validated before they were saved; migration 0014). Null when the world is gone. */
   scripts(id: string): Promise<unknown[] | null>
   /**
-   * Replaces the world's scripts (callers validate them first); a published world gets them as a new version. Answers
-   * the world, or null when it is gone.
+   * Replaces the world's scripts (callers validate them first); a published world gets them as a new version. With
+   * `ifMatch` (the revision of the list the caller read, scriptsRevision) the save happens only while that is still
+   * the stored list: one that moved in the meantime answers 'conflict' and changes nothing. Answers the world, or
+   * null when it is gone.
    */
-  saveScripts(id: string, scripts: unknown[], now: number): Promise<CreatorWorld | null>
+  saveScripts(
+    id: string,
+    scripts: unknown[],
+    now: number,
+    ifMatch?: string | null,
+  ): Promise<CreatorWorld | 'conflict' | null>
   countByOwner(ownerSubject: string): Promise<number>
   listByOwner(ownerSubject: string): Promise<CreatorWorld[]>
   /**
@@ -295,8 +313,17 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
       if (!row) return null
       return Array.isArray(row.scripts) ? row.scripts : []
     },
-    async saveScripts(id, scripts, now) {
+    async saveScripts(id, scripts, now, ifMatch = null) {
       return db.tx(async () => {
+        // The list this save was built on is locked and compared first: a change that landed since it was read
+        // (another editor's save, a version put back) is never overwritten.
+        if (ifMatch) {
+          const current = await db.maybe<{ scripts: unknown }>(
+            sql`SELECT scripts FROM creator_worlds WHERE id = ${id} FOR UPDATE`,
+          )
+          if (!current) return null
+          if (scriptsRevision(current.scripts) !== ifMatch) return 'conflict' as const
+        }
         await recordLiveScripts(db, id)
         const row = await db.maybe<Row>(sql`
           UPDATE creator_worlds SET scripts = ${sql.json(scripts)}, updated_at = ${now}

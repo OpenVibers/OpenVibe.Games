@@ -14,6 +14,7 @@ export { moveCasualSaves, exportCasual, eraseCasual } from './pg/casualData.js'
 export {
   createCreatorWorldStore,
   mapRevision,
+  scriptsRevision,
   removeWorldPlaces,
   exportCreatorWorlds,
   eraseCreatorWorlds,

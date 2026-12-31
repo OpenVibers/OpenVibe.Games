@@ -372,10 +372,10 @@ describe('creator worlds store', () => {
     const good = [{ id: 'counter', version: '1.0.0' }]
     const draft = [{ id: 'counter', version: '2.0.0-draft' }]
     await store.update(world.id, { status: 'published' }, 2)
-    expect((await store.saveScripts(world.id, good, 3))?.version).toBe(2)
+    expect(await store.saveScripts(world.id, good, 3)).toMatchObject({ version: 2 })
     // Unpublished, then scripted: 2.0.0-draft is the owner's work and in no version.
     await store.update(world.id, { status: 'draft' }, 4)
-    expect((await store.saveScripts(world.id, draft, 5))?.version).toBe(2)
+    expect(await store.saveScripts(world.id, draft, 5)).toMatchObject({ version: 2 })
     expect(await store.restoreVersion(world.id, 1, revision, 6)).toBe('draft_not_kept')
     expect(await store.restoreVersion(world.id, 2, revision, 7)).toBe('draft_not_kept')
     expect(await store.scripts(world.id)).toEqual(draft)
@@ -473,7 +473,7 @@ describe('creator worlds store', () => {
     await db.exec(
       sql`UPDATE creator_world_versions SET scripts = NULL WHERE world_id = ${world.id}`,
     )
-    expect((await store.saveScripts(world.id, bad, 5))?.version).toBe(2)
+    expect(await store.saveScripts(world.id, bad, 5)).toMatchObject({ version: 2 })
     expect((await store.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([
       [2, bad],
       [1, good],

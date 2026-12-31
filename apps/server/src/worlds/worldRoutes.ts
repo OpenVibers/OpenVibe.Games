@@ -11,11 +11,12 @@ import {
   parseMapFile,
   type MapFileV2,
 } from '@openvibe/content'
-import type {
-  CreatorWorld,
-  CreatorWorldStatus,
-  CreatorWorldStore,
-  CreatorWorldView,
+import {
+  scriptsRevision,
+  type CreatorWorld,
+  type CreatorWorldStatus,
+  type CreatorWorldStore,
+  type CreatorWorldView,
 } from '@openvibe/persistence'
 import type { Logger } from '@openvibe/shared'
 import type { Db, Tx } from 'openvibe-sdk/db'
@@ -439,6 +440,9 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
     // GET/PUT /api/worlds/:id/scripts: the world's own games-quickjs@1 mods (docs/mods.md "Scripts in creator worlds"),
     // the owner's to change and staff's to read. A save that passes the content package's checks stops a running world
     // (it says so first) so the next join runs the new scripts. `running` says whether this server runs them at all.
+    // The list answers its revision as an ETag, and a save may carry the revision it read (If-Match): one that has
+    // moved since is refused (409 stale_scripts) instead of being overwritten. A save without If-Match still replaces
+    // the list, as a person editing the whole list in the Scripts sheet does.
     const scriptsMatch = /^\/api\/worlds\/([^/]+)\/scripts$/.exec(path)
     if (scriptsMatch && (method === 'GET' || method === 'PUT')) {
       const user = await signedIn(req)
@@ -448,11 +452,13 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
         const onTeam = !!world && (await opts.store.isMember(world.id, user.subjectId))
         if (!world || (world.ownerSubject !== user.subjectId && !onTeam && !isStaff(user)))
           fail(404, 'world_not_found')
-        send(res, 200, {
-          scripts: (await opts.store.scripts(sid)) ?? [],
-          limits: CREATOR_SCRIPT_LIMITS,
-          running: opts.scriptsRun === true,
-        })
+        const scripts = (await opts.store.scripts(sid)) ?? []
+        send(
+          res,
+          200,
+          { scripts, limits: CREATOR_SCRIPT_LIMITS, running: opts.scriptsRun === true },
+          { etag: `"${scriptsRevision(scripts)}"` },
+        )
         return
       }
       await editable(sid, user)
@@ -464,7 +470,15 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
         fail(422, 'scripts_invalid', { issues: checked.issues.slice(0, 40) })
       // Stored as the creator wrote them; the server sets `granted` when it loads them.
       const stored = checked.scripts.map(({ granted: _granted, ...mod }) => mod)
-      const saved = await opts.store.saveScripts(sid, stored, now())
+      // The revision of the list this save was built on, when it sends one: a list that moved since (another
+      // editor's save, a version put back) is refused, never overwritten by what was read before it.
+      const ifMatch = parseIfMatch(req.headers['if-match'])
+      const saved = await opts.store.saveScripts(sid, stored, now(), ifMatch)
+      if (saved === 'conflict')
+        fail(409, 'stale_scripts', {
+          detail:
+            "The world's scripts changed while you were working on them. Nothing was overwritten: read them again and save.",
+        })
       if (!saved) fail(404, 'world_not_found')
       await opts.host.scriptsChanged(sid)
       opts.log.info('creator world scripts saved', { world: sid, scripts: stored.length })
