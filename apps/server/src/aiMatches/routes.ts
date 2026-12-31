@@ -4,10 +4,11 @@ import { createClient } from 'openvibe-sdk/core'
 import { createCompareClient } from 'openvibe-sdk/compare'
 import { parseCookies, SESSION_COOKIE } from '../net/sso.js'
 import { withLookBoot } from '../net/lookBoot.js'
+import { gameFooter } from '../net/footerSsr.js'
 import { loadMatch } from './job.js'
 
 const escape = (s: unknown): string => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
-const page = (title: string, body: string): string => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · OpenVibe Games</title><link rel="stylesheet" href="/shared/kit.css"><link rel="stylesheet" href="/shared/room.css"></head><body class="ovk-app"><main class="ovk-page"><h1>${escape(title)}</h1>${body}</main></body></html>`
+const page = (title: string, body: string): string => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · OpenVibe Games</title><link rel="stylesheet" href="/shared/kit.css"><link rel="stylesheet" href="/shared/room.css"><style>body{margin:0}</style></head><body class="ovk-app"><main class="ovk-page"><h1>${escape(title)}</h1>${body}</main>${gameFooter()}</body></html>`
 const send = (res: ServerResponse, status: number, html: string) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(withLookBoot(html)) }
 
 export function createAiMatchRoutes(db: Db, benchUrl: string) {
