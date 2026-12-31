@@ -27,6 +27,7 @@ import {
   worldPublishedEvent,
   type EventSink,
 } from '../platform/gameEvents.js'
+import { canonicalJson } from '../game/surfReceipt.js'
 import type { GamesActorLimits } from '../net/actorLimits.js'
 import type { SharedIndexNow } from '../net/indexnow.js'
 import type { NetworkUser } from '../net/networkAuth.js'
@@ -442,7 +443,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
     // (it says so first) so the next join runs the new scripts. `running` says whether this server runs them at all.
     // The list answers its revision as an ETag, and a save may carry the revision it read (If-Match): one that has
     // moved since is refused (409 stale_scripts) instead of being overwritten. A save without If-Match still replaces
-    // the list, as a person editing the whole list in the Scripts sheet does.
+    // the list; the Scripts sheet and "Add to a world" both carry what they read.
     const scriptsMatch = /^\/api\/worlds\/([^/]+)\/scripts$/.exec(path)
     if (scriptsMatch && (method === 'GET' || method === 'PUT')) {
       const user = await signedIn(req)
@@ -482,7 +483,17 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       if (!saved) fail(404, 'world_not_found')
       await opts.host.scriptsChanged(sid)
       opts.log.info('creator world scripts saved', { world: sid, scripts: stored.length })
-      send(res, 200, { scripts: stored, running: opts.scriptsRun === true })
+      // A save answers the revision of the list it stored — read back as stored, the way the next GET reads it — so a
+      // caller that saves again (the Scripts sheet) is checked against what is there now. Another save that landed
+      // between this one and that read makes the revision not this save's to hand out, and then none is answered.
+      const back = (await opts.store.scripts(sid)) ?? []
+      const ours = canonicalJson(back) === canonicalJson(stored)
+      send(
+        res,
+        200,
+        { scripts: stored, running: opts.scriptsRun === true },
+        ours ? { etag: `"${scriptsRevision(back)}"` } : {},
+      )
       return
     }
 
