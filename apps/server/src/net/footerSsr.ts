@@ -132,3 +132,32 @@ export function withServerFooter(html: string, place: FooterPlace): string {
   }
   return html.slice(0, at) + printed + html.slice(at + EMPTY_FOOTER.length)
 }
+
+/**
+ * The footer of a page the server draws itself, without frame.js: the round result (/result/<id>) and the AI-match
+ * pages (/ai-matches/…) had none at all. The same config /updates, /steam and /worlds/<id> hand shell.page, printed
+ * by footer.ssr (every OpenVibe site, no script needed), then footer.js takes the same element over with that same
+ * config, as shell.page's own start does (its phone folds and its live line). Printed once per process: the config
+ * names no path, person or page. A footer.ssr that throws leaves the empty element, and the script fills it in.
+ */
+export const GAME_FOOTER = {
+  service: 'games',
+  variant: 'full',
+  mount: '#ov-footer',
+  brandName: 'OpenVibe.Games',
+  updates: '/updates',
+} as const
+const GAME_FOOTER_START = `<script src="/shared/footer.js" defer></script><script>window.addEventListener('DOMContentLoaded', function () { var f = document.getElementById('ov-footer'); if (window.OpenVibeFooter && f && !f.hasAttribute('data-ovf-live')) OpenVibeFooter.init(${JSON.stringify(GAME_FOOTER)}); });</script>`
+let gameFooterHtml: string | null = null
+
+/** The footer element, printed, then footer.js and its start, for the end of a page's body. */
+export function gameFooter(): string {
+  if (gameFooterHtml !== null) return gameFooterHtml
+  try {
+    gameFooterHtml = footer.ssr({ ...GAME_FOOTER }) + GAME_FOOTER_START
+    return gameFooterHtml
+  } catch {
+    // Not kept: the next page tries again.
+    return EMPTY_FOOTER + GAME_FOOTER_START
+  }
+}
