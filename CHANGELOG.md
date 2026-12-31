@@ -36,6 +36,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Adding a shared script to a world no longer brings back a script that was taken out meanwhile.** "Add to a world" read the world's scripts and wrote the whole list back, so a change that landed in between (a version put back, another editor's save) was overwritten by the list read before it. The list now answers its revision as an ETag and the write carries the revision it read (`If-Match`): a list that has moved is refused (409 `stale_scripts`, nothing written, no world restarted), and the page reads the new list and adds to that one, up to three tries; with no revision it writes nothing. A save without `If-Match` still replaces the list, as the Scripts sheet's Save does. `worldsAddScript.test.ts`, `worldRoutes.test.ts`.
+
 - **The map editor lost its collaboration session right after joining.** It sent its camera, selection and
   lock requests as soon as the socket opened, before the server had authorized its `hello`; the server closes
   such a socket, so whenever authorization took longer than the first camera tick the editor sat disconnected

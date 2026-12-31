@@ -390,10 +390,12 @@ it("ties a world's scripts to its versions: a script over its tick budget is put
     source: `let n = 0; function onTick() { ${onTick} }`,
   })
   // Saving a published world's scripts is a version of its own: 2 counts, 3 never returns from its tick.
-  expect((await worlds.saveScripts(world.id, [script('1.0.0', 'n++')], 3))?.version).toBe(2)
-  expect((await worlds.saveScripts(world.id, [script('1.1.0', 'for (;;) n++')], 4))?.version).toBe(
-    3,
-  )
+  expect(await worlds.saveScripts(world.id, [script('1.0.0', 'n++')], 3)).toMatchObject({
+    version: 2,
+  })
+  expect(await worlds.saveScripts(world.id, [script('1.1.0', 'for (;;) n++')], 4)).toMatchObject({
+    version: 3,
+  })
   expect((await worlds.versions(world.id)).map((v) => [v.version, v.scripts])).toEqual([
     [3, [{ id: 'counter', version: '1.1.0' }]],
     [2, [{ id: 'counter', version: '1.0.0' }]],
