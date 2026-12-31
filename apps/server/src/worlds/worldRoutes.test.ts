@@ -40,9 +40,9 @@ type TestStore = ReturnType<typeof createCreatorWorldStore>
  * `sharing`: a fake, or one built on the test's own database and store (worlds/sharing.ts). The stored audiences are
  * read from that database as main.ts does (worlds/views.ts), with or without sharing.
  */
-async function setup(perPerson = 2, sharingOf?: unknown) {
+async function setup(perPerson = 2, sharingOf?: unknown, storeOf?: (s: TestStore) => TestStore) {
   const db = await openTestDb()
-  const store = createCreatorWorldStore(db)
+  const store = storeOf ? storeOf(createCreatorWorldStore(db)) : createCreatorWorldStore(db)
   const sharing: unknown =
     typeof sharingOf === 'function' ? (sharingOf as (d: TestDb, s: TestStore) => unknown)(db, store) : sharingOf
   const calls = {
@@ -714,6 +714,89 @@ describe('/api/worlds', () => {
     )
     expect(ok.status).toBe(200)
     expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([used])
+  })
+
+  it('answers a scripts save with the revision of the list it stored, so the next save in the same sheet is checked against it', async () => {
+    const { call } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Scripted' })).body.id)
+    const hello = {
+      format: 'games-quickjs@1',
+      id: 'hello',
+      version: '1.0.0',
+      entry: 'hello.js',
+      source: 'function onPlayerJoin(p) { emit("welcome", { id: p.id }) }',
+      capabilities: ['players.read', 'world.emit'],
+      hooks: ['onPlayerJoin'],
+    }
+    const seen = await call('GET', `/api/worlds/${id}/scripts`, 'kim')
+    const first = await call(
+      'PUT',
+      `/api/worlds/${id}/scripts`,
+      'kim',
+      { scripts: [hello] },
+      { 'if-match': String(seen.etag) },
+    )
+    expect(first.status).toBe(200)
+    // What the save answers is what the next read answers, so a sheet that saves again is not refused for nothing.
+    expect(first.etag).toBe((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).etag)
+    const second = await call(
+      'PUT',
+      `/api/worlds/${id}/scripts`,
+      'kim',
+      { scripts: [{ ...hello, source: 'function onPlayerJoin(p) { emit("hi") }' }] },
+      { 'if-match': String(first.etag) },
+    )
+    expect(second.status).toBe(200)
+
+    // A save that still carries what it read before the first save is refused: that sheet's list has moved.
+    const stale = await call(
+      'PUT',
+      `/api/worlds/${id}/scripts`,
+      'kim',
+      { scripts: [] },
+      { 'if-match': String(seen.etag) },
+    )
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ error: 'stale_scripts' })
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toHaveLength(1)
+  })
+
+  it('answers a scripts save with no revision when another save landed before it read its own list back', async () => {
+    let landed = false
+    const { call } = await setup(2, undefined, (base) => ({
+      ...base,
+      // A teammate's save lands between this one and the read that answers its revision.
+      async saveScripts(id, scripts, now, ifMatch) {
+        const saved = await base.saveScripts(id, scripts, now, ifMatch)
+        if (saved && saved !== 'conflict' && !landed) {
+          landed = true
+          await base.saveScripts(id, [], now + 1)
+        }
+        return saved
+      },
+    }))
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Scripted' })).body.id)
+    const hello = {
+      format: 'games-quickjs@1',
+      id: 'hello',
+      version: '1.0.0',
+      entry: 'hello.js',
+      source: 'function onPlayerJoin(p) { emit("welcome", { id: p.id }) }',
+      capabilities: ['players.read', 'world.emit'],
+      hooks: ['onPlayerJoin'],
+    }
+    const seen = await call('GET', `/api/worlds/${id}/scripts`, 'kim')
+    const saved = await call(
+      'PUT',
+      `/api/worlds/${id}/scripts`,
+      'kim',
+      { scripts: [hello] },
+      { 'if-match': String(seen.etag) },
+    )
+    expect(saved.status).toBe(200)
+    // The revision that is there now is the other save's, not this one's: it is not handed out as this save's.
+    expect(saved.etag).toBe(null)
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([])
   })
 
   it('keeps a world whose players would start in the water a draft, and says how to fix it', async () => {
