@@ -503,6 +503,7 @@ it('keeps a script the sandbox turned off for its owner, with the version before
       reason: 'cpu',
       stoppedAt: expect.any(Number),
       restoreVersion: 2,
+      scriptsRevision: expect.any(String),
     },
   ])
 
@@ -557,4 +558,46 @@ it('keeps a script the sandbox turned off for its owner, with the version before
     11,
   )
   expect(await worlds.scriptStops([draft.id])).toEqual([])
+}, 30_000)
+
+it('keeps the stop of the script a world has now: a late one for old code never replaces it, a hook taken out is a fix', async () => {
+  const db = await openTestDb()
+  const worlds = createCreatorWorldStore(db)
+  const world = await worlds.create({
+    ownerSubject: KIM,
+    ownerName: 'kim',
+    title: 'Late',
+    summary: '',
+    map: emptyMapV2(),
+    now: 1,
+  })
+  const script = (source: string, hooks = ['onTick', 'onPlayerJoin']) => ({
+    format: 'games-quickjs@1',
+    id: 'counter',
+    version: '1.0.0',
+    entry: 'counter.js',
+    hooks,
+    source,
+  })
+  const stop = (of: ReturnType<typeof script>, at: number) =>
+    worlds.recordScriptStop(
+      world.id,
+      { scriptId: 'counter', scriptVersion: '1.0.0', fingerprint: scriptFingerprint(of), reason: 'cpu' },
+      at,
+    )
+  const stoppedAt = async () => (await worlds.scriptStops([world.id])).map((s) => s.stoppedAt)
+  const old = script('function onTick() { for (;;) {} } function onPlayerJoin() {}')
+  const now = script('function onTick() { for (;;) { 1 } } function onPlayerJoin() {}')
+  // The old code was saved over and the new code ran and was turned off; then the old room's write arrives late (a slow
+  // database). It is about code the world no longer has and never replaces the stop of the code it has.
+  await worlds.saveScripts(world.id, [now], 2)
+  await stop(now, 20)
+  await stop(old, 10)
+  expect(await stoppedAt()).toEqual([20])
+  // Taking out the hook that ran too long (the same source) is a fix: the stop is about another script.
+  await worlds.saveScripts(world.id, [script(now.source, ['onPlayerJoin'])], 3)
+  expect(await stoppedAt()).toEqual([])
+  // The same hooks in another order are the same script.
+  await worlds.saveScripts(world.id, [script(now.source, ['onPlayerJoin', 'onTick'])], 4)
+  expect(await stoppedAt()).toEqual([20])
 }, 30_000)

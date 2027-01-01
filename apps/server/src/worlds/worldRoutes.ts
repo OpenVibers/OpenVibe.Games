@@ -362,6 +362,9 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
               reason: r.reason,
               stopped_at: new Date(r.stoppedAt).toISOString(),
               restore_version: r.restoreVersion,
+              // The scripts this was read with: the card's put-back sends it (If-Scripts-Match), so a fix saved
+              // since (another tab, a team editor) is never replaced by the version before the script.
+              scripts_revision: r.scriptsRevision,
             })
           return byWorld
         },
@@ -645,7 +648,10 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
           revision: world.revision,
         })
       const version = Number(match[3])
-      const result = await opts.store.restoreVersion(id, version, ifMatch, now())
+      // Optional: the scripts revision the caller saw (/worlds, a script the sandbox turned off). Scripts saved since
+      // are refused like a map that moved.
+      const scriptsIfMatch = parseIfMatch(req.headers['if-scripts-match'])
+      const result = await opts.store.restoreVersion(id, version, ifMatch, now(), scriptsIfMatch)
       if (!result) return fail(404, 'version_not_found')
       if (result === 'conflict') {
         const current = await opts.store.get(id)

@@ -4,6 +4,7 @@ import { emptyMapV2, starterCreatorMap, type MapFileV2 } from '@openvibe/content
 import {
   createCreatorWorldStore,
   scriptFingerprint,
+  scriptsRevision,
   type CreatorWorld,
 } from '@openvibe/persistence'
 import { openTestDb } from '@openvibe/persistence/testing'
@@ -1102,6 +1103,7 @@ describe('/api/worlds', () => {
           reason: 'cpu',
           stopped_at: '2026-12-31T10:00:00.000Z',
           restore_version: null,
+          scripts_revision: scriptsRevision(await store.scripts(id)),
         },
       ],
     })
@@ -1111,6 +1113,50 @@ describe('/api/worlds', () => {
     const lee = await call('GET', '/api/worlds/mine', 'lee')
     expect(lee.body.team).toHaveLength(1)
     expect(lee.body.stopped_scripts).toEqual({})
+  })
+
+  it("refuses the card's put-back once the world's scripts were saved since the card was drawn", async () => {
+    const { call, store } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    const script = (source: string) => ({
+      format: 'games-quickjs@1',
+      id: 'counter',
+      version: '1.0.0',
+      entry: 'counter.js',
+      hooks: ['onTick'],
+      source,
+    })
+    const good = script('function onTick() {}')
+    const bad = script('function onTick() { for (;;) {} }')
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })
+    await call('PUT', `/api/worlds/${id}/scripts`, 'kim', { scripts: [good] })
+    await call('PUT', `/api/worlds/${id}/scripts`, 'kim', { scripts: [bad] })
+    await store.recordScriptStop(
+      id,
+      { scriptId: 'counter', scriptVersion: '1.0.0', fingerprint: scriptFingerprint(bad), reason: 'cpu' },
+      5,
+    )
+    // The card, as /worlds draws it: version 2 to put back.
+    const mine = await call('GET', '/api/worlds/mine', 'kim')
+    const card = (mine.body.worlds as { id: string; revision: string }[]).find((w) => w.id === id)
+    const stops = mine.body.stopped_scripts as Record<string, { restore_version: number; scripts_revision: string }[]>
+    const seen = stops[id]?.[0]
+    expect(seen?.restore_version).toBe(2)
+    // The owner fixes the script in another tab; the map is the same, so its revision is too.
+    const fix = script('function onTick() { let n = 1 }')
+    expect((await call('PUT', `/api/worlds/${id}/scripts`, 'kim', { scripts: [fix] })).status).toBe(200)
+    const headers = { 'if-match': String(card?.revision), 'if-scripts-match': String(seen?.scripts_revision) }
+    const stale = await call('POST', `/api/worlds/${id}/versions/2/restore`, 'kim', undefined, headers)
+    expect(stale.status).toBe(409)
+    expect(stale.body.error).toBe('stale_revision')
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([fix])
+    // Drawn again with the scripts the world has now, the put-back goes through.
+    const again = await call('POST', `/api/worlds/${id}/versions/2/restore`, 'kim', undefined, {
+      ...headers,
+      'if-scripts-match': scriptsRevision(await store.scripts(id)),
+    })
+    expect(again.status).toBe(200)
+    expect((await call('GET', `/api/worlds/${id}/scripts`, 'kim')).body.scripts).toEqual([good])
   })
 
   it('answers null, not none, when the stops cannot be read', async () => {

@@ -32,6 +32,7 @@ const STOP = {
   reason: 'cpu',
   stopped_at: '2026-12-31T10:00:00.000Z',
   restore_version: 2,
+  scripts_revision: 'scripts-seen',
 }
 
 const json = (body: unknown, status = 200) =>
@@ -45,7 +46,7 @@ const buttonSaying = (text: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent === text)
 
 let stops: Record<string, unknown[]> | null = {}
-let restores: { path: string; ifMatch: string | null }[] = []
+let restores: { path: string; ifMatch: string | null; ifScriptsMatch: string | null }[] = []
 /** Holds the restore's answer until the test lets it go, so a second press lands while the first is in flight. */
 let release: () => void = () => {}
 
@@ -63,7 +64,12 @@ async function openPage(): Promise<void> {
         url.pathname === `/api/worlds/${WORLD.id}/versions/2/restore` &&
         init?.method === 'POST'
       ) {
-        restores.push({ path: url.pathname, ifMatch: new Headers(init.headers).get('if-match') })
+        const headers = new Headers(init.headers)
+        restores.push({
+          path: url.pathname,
+          ifMatch: headers.get('if-match'),
+          ifScriptsMatch: headers.get('if-scripts-match'),
+        })
         await new Promise<void>((resolve) => (release = resolve))
         stops = {}
         return json({ ...WORLD, revision: 'rev-after' })
@@ -100,9 +106,14 @@ describe('a script turned off, on /worlds', () => {
     await settle()
     release()
     await settle()
-    // Sent once, with the revision the card was drawn with; the card is drawn again from the server without it.
+    // Sent once, with the map and scripts revisions the card was drawn with (scripts saved since are refused); the
+    // card is drawn again from the server without it.
     expect(restores).toEqual([
-      { path: `/api/worlds/${WORLD.id}/versions/2/restore`, ifMatch: 'rev-seen' },
+      {
+        path: `/api/worlds/${WORLD.id}/versions/2/restore`,
+        ifMatch: 'rev-seen',
+        ifScriptsMatch: 'scripts-seen',
+      },
     ])
     expect(document.querySelector('#mine .card .stopped')).toBeNull()
     expect(document.getElementById('mine-status')?.textContent).toBe('Version 2 of “Moon” is back.')

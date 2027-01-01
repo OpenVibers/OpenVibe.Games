@@ -233,7 +233,10 @@ game engine like Garry's Mod, s&box or Roblox).
   back undoes a script saved since.
 - **Turned off:** when the sandbox turns a world's script off (over its time per tick, memory or stack, or failing again
   and again) the world keeps that (migration 0034, the latest stop per script, with a hash of the script's id, entry,
-  code and budgets). `GET /api/worlds/mine` answers the owner's as `stopped_scripts` (by world, `null` when they could
-  not be read), only while the world still has that exact script, each with `restore_version`: the newest kept version
-  without it. `/worlds` shows it on the world's card with a "Put back version N" button (If-Match: the revision the card
-  was drawn with). Team editors and other people do not see it.
+  code, hooks and budgets), only while the world still has that exact script when the write lands: a late stop from a
+  room that was stopping never replaces the stop of the script the world has now. `GET /api/worlds/mine` answers the
+  owner's as `stopped_scripts` (by world, `null` when they could not be read), only while the world still has that
+  exact script, each with `restore_version` (the newest kept version without it) and `scripts_revision`. `/worlds`
+  shows it on the world's card with a "Put back version N" button (If-Match: the map revision the card was drawn with;
+  If-Scripts-Match: its `scripts_revision`, so scripts saved since, in another tab or by a team editor, answer 409
+  `stale_revision` and are not replaced). Team editors and other people do not see it.

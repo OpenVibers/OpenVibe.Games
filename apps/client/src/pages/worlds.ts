@@ -58,6 +58,8 @@ interface ScriptStop {
   stopped_at: string
   /** The newest kept version without this script, or null when none is kept. */
   restore_version: number | null
+  /** The world's scripts this was read with (If-Scripts-Match when putting the version back). */
+  scripts_revision?: string
 }
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
@@ -266,13 +268,22 @@ function stopNotice(world: World, stop: ScriptStop): HTMLElement {
   const version = stop.restore_version
   if (version !== null && world.revision)
     box.append(
-      button(`Put back version ${version}`, (b) => void putBack(b, world, version), 'primary'),
+      button(
+        `Put back version ${version}`,
+        (b) => void putBack(b, world, version, stop.scripts_revision),
+        'primary',
+      ),
     )
   else box.append(el('p', { text: 'Fix it in Scripts and save, or remove it.' }))
   return box
 }
 
-async function putBack(b: HTMLButtonElement, world: World, version: number): Promise<void> {
+async function putBack(
+  b: HTMLButtonElement,
+  world: World,
+  version: number,
+  scriptsRevision?: string,
+): Promise<void> {
   if (
     !confirm(
       `Put back version ${version} of “${world.title}”? Its map and scripts replace the ones it has now, and anyone in it is asked to join again.`,
@@ -282,10 +293,14 @@ async function putBack(b: HTMLButtonElement, world: World, version: number): Pro
   b.disabled = true
   let said: string
   try {
-    // The revision this card was drawn with: a world changed since is refused, never overwritten.
+    // The map and scripts this card was drawn with: a world changed since (a fix saved in another tab or by a team
+    // editor) is refused, never overwritten.
     await api(`/api/worlds/${world.id}/versions/${version}/restore`, {
       method: 'POST',
-      headers: { 'if-match': world.revision ?? '' },
+      headers: {
+        'if-match': world.revision ?? '',
+        ...(scriptsRevision ? { 'if-scripts-match': scriptsRevision } : {}),
+      },
     })
     said = `Version ${version} of “${world.title}” is back.`
   } catch (err) {
