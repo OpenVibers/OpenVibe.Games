@@ -17,6 +17,7 @@ import {
   type CreatorWorldStatus,
   type CreatorWorldStore,
   type CreatorWorldView,
+  type LiveMapCheck,
 } from '@openvibe/persistence'
 import type { Logger } from '@openvibe/shared'
 import type { Db, Tx } from 'openvibe-sdk/db'
@@ -45,12 +46,14 @@ import { everyonesWorlds, worldViewRef, type WorldAudiences } from './views.js'
  *   POST   /api/worlds                { title, summary? } → a new draft with an empty map
  *   GET    /api/worlds/:id            one world (published, or the caller's, or staff)
  *   GET    /api/worlds/:id/map        its map document, ETag = revision
- *   PUT    /api/worlds/:id/map        the owner saves (If-Match: revision); a running world reloads at once
+ *   PUT    /api/worlds/:id/map        the owner saves (If-Match: revision); a running world reloads at once; a
+ *                                        published world's new map whose players would start in the water is refused
  *   PATCH  /api/worlds/:id            { title?, summary?, status?, view? } owner: draft|published, 3d|top; staff: hidden|published
  *   GET    /api/worlds/:id/versions   its kept published versions, newest first (whoever may see the world)
  *   POST   /api/worlds/:id/versions/:n/restore   the owner puts version n's map and scripts back (If-Match: revision,
  *                                        required); a running world reloads the map at once, or restarts when the
- *                                        scripts changed; unkept draft work is never overwritten
+ *                                        scripts changed; unkept draft work is never overwritten, nor is a published
+ *                                        world put back to a map whose players would start in the water
  *   DELETE /api/worlds/:id            the owner or games staff
  */
 
@@ -106,6 +109,11 @@ const TEAM_MAX = 8
 const INVITE_MS = 7 * 24 * 60 * 60 * 1000
 const inviteHash = (token: string): string => createHash('sha256').update(token).digest('hex')
 const META_BYTES = 16 * 1024
+/** A map goes live in a published world only when its players start on ground (the check publishing makes). */
+const startsOnGround: LiveMapCheck = (map) => {
+  const parsed = parseMapFile(map)
+  return parsed.ok && spawnOnGround(parsed.map)
+}
 const TITLE_MAX = 60
 const SUMMARY_MAX = 280
 
@@ -624,8 +632,13 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
           revision: world.revision,
         })
       const version = Number(match[3])
-      const result = await opts.store.restoreVersion(id, version, ifMatch, now())
+      const result = await opts.store.restoreVersion(id, version, ifMatch, now(), startsOnGround)
       if (!result) return fail(404, 'version_not_found')
+      if (result === 'unplayable')
+        return fail(422, 'spawn_not_on_ground', {
+          detail: `Version ${version} would start players in the water, so nothing changed. Put back another version, or move the Spawn point onto ground in the editor and save.`,
+          revision: world.revision,
+        })
       if (result === 'conflict') {
         const current = await opts.store.get(id)
         return fail(409, 'stale_revision', current ? { revision: current.revision } : {})
@@ -679,8 +692,13 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       if (issues.length) fail(422, 'map_invalid', { issues })
       const { revision: _client, ...doc } = map
       const ifMatch = parseIfMatch(req.headers['if-match'])
-      const saved = await opts.store.saveMap(id, doc, ifMatch, now())
+      const saved = await opts.store.saveMap(id, doc, ifMatch, now(), startsOnGround)
       if (saved === null) fail(404, 'world_not_found')
+      if (saved === 'unplayable')
+        fail(422, 'spawn_not_on_ground', {
+          detail:
+            'Not saved: this world is published and players would start in the water. Move the Spawn point onto ground, then save.',
+        })
       if (saved === 'conflict') {
         const current = await opts.store.get(id)
         fail(409, 'stale_revision', current ? { revision: current.revision } : {})

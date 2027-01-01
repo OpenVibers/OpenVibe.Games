@@ -833,6 +833,78 @@ describe('/api/worlds', () => {
     expect(calls.events.map((e) => e.event_type)).toEqual(['games.world.published'])
   })
 
+  it("refuses a published world's save or put-back that would start players in the water; a draft saves anything", async () => {
+    const { call, calls, store } = await setup(2)
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Coast' })).body.id)
+    const map = (spawn: [number, number, number]): MapFileV2 => ({ ...starterCreatorMap(), spawn })
+    await call('PUT', `/api/worlds/${id}/map`, 'kim', map([10, 1, 10]))
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(
+      200,
+    )
+    // Version 2: a wet spawn the release before this check let go live (the store saved it unchecked).
+    await store.saveMap(id, map([95, 1, 0]), null, Date.now())
+    const dry = await call('PUT', `/api/worlds/${id}/map`, 'kim', map([12, 1, 12]))
+    expect(dry.status).toBe(200)
+    const live = () => call('GET', `/api/worlds/${id}/map`, 'kim')
+    const applied = calls.applied.length
+    // Saving it wet again, or with no ground at all, is refused and players keep the dry map.
+    for (const wet of [map([95, 1, 0]), emptyMapV2()]) {
+      const refused = await call('PUT', `/api/worlds/${id}/map`, 'kim', wet, {
+        'if-match': String(dry.etag),
+      })
+      expect(refused.status).toBe(422)
+      expect(refused.body).toMatchObject({ error: 'spawn_not_on_ground' })
+      expect(String(refused.body.detail)).toContain('Spawn point')
+    }
+    // Putting version 2 back is refused the same way, and nothing changed.
+    const putBack = await call('POST', `/api/worlds/${id}/versions/2/restore`, 'kim', undefined, {
+      'if-match': String(dry.etag),
+    })
+    expect(putBack.status).toBe(422)
+    expect(putBack.body).toMatchObject({
+      error: 'spawn_not_on_ground',
+      revision: dry.body.revision,
+    })
+    expect(String(putBack.body.detail)).toContain('Version 2')
+    expect((await live()).etag).toBe(dry.etag)
+    expect((await call('GET', `/api/worlds/${id}`, 'kim')).body.version).toBe(3)
+    expect(calls.applied.length).toBe(applied)
+    // Version 1 stood on ground: it goes back.
+    const one = await call('POST', `/api/worlds/${id}/versions/1/restore`, 'kim', undefined, {
+      'if-match': String(dry.etag),
+    })
+    expect(one.status).toBe(200)
+    expect((await live()).body.spawn).toEqual([10, 1, 10])
+    // Back to a draft, a wet map saves: nothing is live, and publishing it is refused.
+    await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'draft' })
+    expect((await call('PUT', `/api/worlds/${id}/map`, 'kim', map([95, 1, 0]))).status).toBe(200)
+    expect(
+      (await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).body.error,
+    ).toBe('spawn_not_on_ground')
+  })
+
+  it('checks the status the save writes over: a world published while its wet save was on the way is refused', async () => {
+    let publishFirst = false
+    const { call } = await setup(2, undefined, (base) => ({
+      ...base,
+      // The owner publishes in another tab after this save's request read the world as a draft.
+      async saveMap(id, map, ifMatch, now, playable) {
+        if (publishFirst) await base.update(id, { status: 'published' }, now)
+        return base.saveMap(id, map, ifMatch, now, playable)
+      },
+    }))
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Race' })).body.id)
+    expect((await call('GET', `/api/worlds/${id}`, 'kim')).body.status).toBe('draft')
+    publishFirst = true
+    const wet = await call('PUT', `/api/worlds/${id}/map`, 'kim', {
+      ...starterCreatorMap(),
+      spawn: [95, 1, 0],
+    })
+    expect(wet.status).toBe(422)
+    expect(wet.body.error).toBe('spawn_not_on_ground')
+    expect((await call('GET', `/api/worlds/${id}/map`, 'kim')).body.spawn).not.toEqual([95, 1, 0])
+  })
+
   it('makes a new world on starter ground, not an empty map', async () => {
     const { call } = await setup(2)
     const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Fresh' })).body.id)
@@ -928,7 +1000,7 @@ describe('/api/worlds', () => {
 
     // The owner saves while published: version 2. A new remix credits 2, the first one still says 1.
     const map = await call('GET', `/api/worlds/${id}/map`, 'kim')
-    const next: MapFileV2 = { ...emptyMapV2(), spawn: [5, 1, 5] }
+    const next: MapFileV2 = { ...starterCreatorMap(), spawn: [5, 1, 5] }
     await call('PUT', `/api/worlds/${id}/map`, 'kim', next, { 'if-match': map.etag ?? '' })
     expect((await call('GET', `/api/worlds/${id}`)).body.version).toBe(2)
     const second = await call('POST', `/api/worlds/${id}/remix`, 'lee')
