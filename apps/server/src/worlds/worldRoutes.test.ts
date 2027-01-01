@@ -883,6 +883,69 @@ describe('/api/worlds', () => {
     ).toBe('spawn_not_on_ground')
   })
 
+  it('restore-revision-during-save: a refused put-back advertises the revision it matched, not one read before', async () => {
+    let between: (() => Promise<void>) | null = null
+    let forced: 'draft_not_kept' | null = null
+    const { call, store } = await setup(2, undefined, (base) => ({
+      ...base,
+      // Another tab's save lands after the route read the world and before the store locks it.
+      async restoreVersion(id, version, ifMatch, now, playable) {
+        const run = between
+        between = null
+        if (run) await run()
+        if (forced) return forced
+        return base.restoreVersion(id, version, ifMatch, now, playable)
+      },
+    }))
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Tide' })).body.id)
+    const map = (spawn: [number, number, number]): MapFileV2 => ({ ...starterCreatorMap(), spawn })
+    const path = `/api/worlds/${id}/map`
+    await call('PUT', path, 'kim', map([10, 1, 10]))
+    expect((await call('PATCH', `/api/worlds/${id}`, 'kim', { status: 'published' })).status).toBe(
+      200,
+    )
+    // Version 2 is wet (saved unchecked, as before the check).
+    await store.saveMap(id, map([95, 1, 0]), null, Date.now())
+    const a = await call('PUT', path, 'kim', map([12, 1, 12]))
+    const b = await call('PUT', path, 'kim', map([13, 1, 13]), { 'if-match': String(a.etag) })
+    expect(b.status).toBe(200)
+    expect(b.etag).not.toBe(a.etag)
+    const restore = (version: number, revision: string) =>
+      call('POST', `/api/worlds/${id}/versions/${version}/restore`, 'kim', undefined, {
+        'if-match': revision,
+      })
+    // Left at B, a restore sent with A is stale and is told B.
+    const stale = await restore(2, String(a.etag))
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ error: 'stale_revision', revision: b.body.revision })
+    // The other tab saves A's map again between the route's read (B) and the store's lock: A matches, version 2 is
+    // wet, and the refusal names A, the revision there now.
+    between = async () => {
+      const again = await call('PUT', path, 'kim', map([12, 1, 12]), { 'if-match': String(b.etag) })
+      expect(again.etag).toBe(a.etag)
+    }
+    const wet = await restore(2, String(a.etag))
+    expect(wet.status).toBe(422)
+    expect(wet.body).toMatchObject({ error: 'spawn_not_on_ground', revision: a.body.revision })
+    // Nothing else changed, so retrying the dry version 1 with the advertised revision goes through.
+    const one = await restore(1, String(wet.body.revision))
+    expect(one.status).toBe(200)
+    expect((await call('GET', path, 'kim')).body.spawn).toEqual([10, 1, 10])
+    // A draft that is not kept is refused after the same match, so it too names the revision sent, not one read before.
+    const back = await call('GET', path, 'kim')
+    const c = await call('PUT', path, 'kim', map([14, 1, 14]), { 'if-match': String(back.etag) })
+    between = async () => {
+      await call('PUT', path, 'kim', map([10, 1, 10]), { 'if-match': String(c.etag) })
+    }
+    forced = 'draft_not_kept'
+    const draft = await restore(1, String(back.etag))
+    expect(draft.status).toBe(409)
+    expect(draft.body).toMatchObject({
+      error: 'draft_not_kept',
+      revision: String(back.etag).replace(/"/g, ''),
+    })
+  })
+
   it('checks the status the save writes over: a world published while its wet save was on the way is refused', async () => {
     let publishFirst = false
     const { call } = await setup(2, undefined, (base) => ({

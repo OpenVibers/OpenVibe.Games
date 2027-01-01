@@ -634,10 +634,12 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const version = Number(match[3])
       const result = await opts.store.restoreVersion(id, version, ifMatch, now(), startsOnGround)
       if (!result) return fail(404, 'version_not_found')
+      // Both refusals below come after the store matched If-Match against the revision it locked, so that revision is
+      // the one there now: the one read above may be older (another tab saved the same map back in between).
       if (result === 'unplayable')
         return fail(422, 'spawn_not_on_ground', {
           detail: `Version ${version} would start players in the water, so nothing changed. Put back another version, or move the Spawn point onto ground in the editor and save.`,
-          revision: world.revision,
+          revision: ifMatch,
         })
       if (result === 'conflict') {
         const current = await opts.store.get(id)
@@ -647,7 +649,7 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
         return fail(409, 'draft_not_kept', {
           detail:
             'The world has changes to its map or scripts that are not a kept version. Publish them, or keep a copy, before putting a version back.',
-          revision: world.revision,
+          revision: ifMatch,
         })
       const restored = result.world
       // Its scripts came back too: a running world says so and stops, and the next join runs the map and scripts of
