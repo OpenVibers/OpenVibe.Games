@@ -51,6 +51,17 @@ export interface SaveController {
   onChange: (fn: () => void) => void
 }
 
+/**
+ * What the editor says when the server refuses a map (422): the first issues of an invalid map, or, for a refusal that
+ * lists none (a published world whose players would start in the water), the server's own words on what to do.
+ */
+export function rejectedMapMessage(body: unknown): string {
+  const j = (body && typeof body === 'object' ? body : {}) as { issues?: unknown; detail?: unknown }
+  const issues = Array.isArray(j.issues) ? j.issues.map(String) : []
+  if (!issues.length && typeof j.detail === 'string' && j.detail) return `⛔ ${j.detail}`
+  return `⛔ map rejected: ${(issues.length ? issues : ['invalid']).slice(0, 2).join('; ')}`
+}
+
 export function createSaveController(opts: SaveControllerOptions): SaveController {
   const { doc, history, setMessage } = opts
   const endpoints = opts.endpoints ?? mapEndpoints('', location.origin)
@@ -155,8 +166,7 @@ export function createSaveController(opts: SaveControllerOptions): SaveControlle
       return
     }
     if (resp.status === 422) {
-      const j = (await resp.json().catch(() => null)) as { issues?: string[] } | null
-      setMessage(`⛔ map rejected: ${(j?.issues ?? ['invalid']).slice(0, 2).join('; ')}`)
+      setMessage(rejectedMapMessage(await resp.json().catch(() => null)))
       return
     }
     setMessage(

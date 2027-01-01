@@ -218,6 +218,20 @@ function placeMatch(worldId: string) {
   return sql`(place_id = ${place} OR place_id LIKE ${`${place}:instance:%`})`
 }
 
+/**
+ * Whether a map may go live in a published world (the server passes content's spawnOnGround): false, or a throw, keeps
+ * the stored map as it is.
+ */
+export type LiveMapCheck = (map: unknown) => boolean
+
+const passes = (playable: LiveMapCheck, map: unknown): boolean => {
+  try {
+    return playable(map) === true
+  } catch {
+    return false
+  }
+}
+
 /** One of a world's editors besides its owner (migration 0015). */
 export interface CreatorWorldMember {
   subject: string
@@ -264,14 +278,16 @@ export interface CreatorWorldStore {
   listPublished(limit: number, offset: number): Promise<CreatorWorld[]>
   /**
    * Replaces the map when `ifMatch` is the stored revision (or absent). Answers the new world, 'conflict' when the
-   * revision moved, or null when the world is gone.
+   * revision moved, or null when the world is gone. With `playable`, a new map that would go live at once (the world
+   * is published, read under the row's lock) and fails it changes nothing and answers 'unplayable'.
    */
   saveMap(
     id: string,
     map: unknown,
     ifMatch: string | null,
     now: number,
-  ): Promise<CreatorWorld | 'conflict' | null>
+    playable?: LiveMapCheck,
+  ): Promise<CreatorWorld | 'conflict' | 'unplayable' | null>
   update(
     id: string,
     patch: {
@@ -308,17 +324,19 @@ export interface CreatorWorldStore {
    * `ifMatch` is the map revision the owner saw: a world whose map changed since answers 'conflict'. Work that is no
    * kept version (an unpublished draft's map, or its scripts when the version would replace them) is never
    * overwritten and answers 'draft_not_kept'. A version whose map and scripts are the world's already changes nothing
-   * (same revision, no new version). `scriptsIfMatch`, when sent, is the scriptsRevision the caller saw (a script the
-   * sandbox turned off, on /worlds): scripts saved since answer 'conflict' too. Answers the world and whether its
-   * scripts changed, or null when the world or that version is gone.
+   * (same revision, no new version). With `playable`, a version whose map would replace a published world's and fails
+   * it puts nothing back (map nor scripts) and answers 'unplayable'. `scriptsIfMatch`, when sent, is the
+   * scriptsRevision the caller saw (a script the sandbox turned off, on /worlds): scripts saved since answer 'conflict'
+   * too. Answers the world and whether its scripts changed, or null when the world or that version is gone.
    */
   restoreVersion(
     id: string,
     version: number,
     ifMatch: string,
     now: number,
+    playable?: LiveMapCheck,
     scriptsIfMatch?: string | null,
-  ): Promise<RestoredWorldVersion | 'conflict' | 'draft_not_kept' | null>
+  ): Promise<RestoredWorldVersion | 'conflict' | 'draft_not_kept' | 'unplayable' | null>
   /**
    * Keeps that the sandbox turned off one of the world's scripts (the latest stop per script), checked right before the
    * write: a gone world, or one that no longer has that exact script (a room still stopping, or a write that came late
@@ -413,7 +431,7 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
       `)
       return rows.map(fromRow)
     },
-    async saveMap(id, map, ifMatch, now) {
+    async saveMap(id, map, ifMatch, now, playable) {
       return db.tx(async () => {
         const current = await db.maybe<Row & { same: boolean }>(sql`
           SELECT ${COLUMNS}, map = ${sql.json(map)}::jsonb AS same FROM creator_worlds WHERE id = ${id} FOR UPDATE
@@ -422,6 +440,8 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
         if (ifMatch && ifMatch !== current.revision) return 'conflict' as const
         // The same map (by content) changes nothing: the revision, the ETag and the versions stay.
         if (current.same) return fromRow(current)
+        if (playable && current.status === 'published' && !passes(playable, map))
+          return 'unplayable' as const
         await recordLiveScripts(db, id)
         const row = await db.one<Row>(sql`
           UPDATE creator_worlds SET map = ${sql.json(map)}, revision = ${mapRevision(map)}, updated_at = ${now}
@@ -513,19 +533,24 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
         scriptsRevision: scriptsRevision(r.scripts),
       }))
     },
-    async restoreVersion(id, version, ifMatch, now, scriptsIfMatch = null) {
+    async restoreVersion(id, version, ifMatch, now, playable, scriptsIfMatch = null) {
       return db.tx(async () => {
-        const world = await db.maybe<{ revision: string; scripts: unknown }>(
-          sql`SELECT revision, scripts FROM creator_worlds WHERE id = ${id} FOR UPDATE`,
+        const world = await db.maybe<{ revision: string; status: string; scripts: unknown }>(
+          sql`SELECT revision, status, scripts FROM creator_worlds WHERE id = ${id} FOR UPDATE`,
         )
         if (!world) return null
-        const kept = await db.maybe<{ map: unknown }>(
-          sql`SELECT map FROM creator_world_versions WHERE world_id = ${id} AND version = ${version}`,
-        )
+        const kept = await db.maybe<{ map: unknown; same: boolean }>(sql`
+          SELECT v.map, v.map = w.map AS same FROM creator_world_versions v JOIN creator_worlds w ON w.id = v.world_id
+          WHERE v.world_id = ${id} AND v.version = ${version}
+        `)
         if (!kept) return null
         if (ifMatch !== world.revision) return 'conflict' as const
         // Scripts saved since the caller looked (a fix in another tab, a team editor's save) are not replaced either.
-        if (scriptsIfMatch && scriptsIfMatch !== scriptsRevision(world.scripts)) return 'conflict' as const
+        if (scriptsIfMatch && scriptsIfMatch !== scriptsRevision(world.scripts))
+          return 'conflict' as const
+        // Checked before anything is written: a refused version leaves the map and the scripts as they are.
+        if (playable && world.status === 'published' && !kept.same && !passes(playable, kept.map))
+          return 'unplayable' as const
         await recordLiveScripts(db, id)
         // The world's map must be a kept version, and so must its scripts when this version would replace them (one
         // kept before scripts were recorded leaves them as they are): unpublished work is never overwritten.
@@ -549,7 +574,7 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
               AND v.scripts IS NOT NULL AND v.scripts <> w.scripts
           `)) > 0
         const saved = await this.saveMap(id, kept.map, world.revision, now)
-        if (saved === 'conflict') return 'conflict' as const
+        if (saved === 'conflict' || saved === 'unplayable') return saved
         if (!saved) return null
         // saveMap changes nothing for the same map; scripts that came back alone are still the next version.
         if (!scriptsChanged || saved.status !== 'published') return { world: saved, scriptsChanged }
