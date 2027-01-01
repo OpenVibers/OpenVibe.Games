@@ -56,6 +56,19 @@ export interface RestoredWorldVersion {
   scriptsChanged: boolean
 }
 
+/**
+ * A script of a world that the sandbox turned off (migration 0034), while the world still has that exact script.
+ * `restoreVersion` is the newest kept version whose recorded scripts do not have it, or null when none is kept.
+ */
+export interface CreatorScriptStop {
+  worldId: string
+  scriptId: string
+  scriptVersion: string
+  reason: string
+  stoppedAt: number
+  restoreVersion: number | null
+}
+
 /** How many published versions each world keeps (a map is at most 2 MB). */
 export const WORLD_VERSIONS_KEPT = 10
 
@@ -159,6 +172,30 @@ export function mapRevision(map: unknown): string {
 export function scriptsRevision(scripts: unknown): string {
   return createHash('sha256')
     .update(JSON.stringify(Array.isArray(scripts) ? scripts : []))
+    .digest('hex')
+    .slice(0, 24)
+}
+
+/**
+ * Which code a script is: a hash of its id, entry, source, files and budgets, the same for the stored list and for the
+ * loaded mod. A script saved with other code or budgets (even under the same version) is another script.
+ */
+export function scriptFingerprint(script: unknown): string {
+  const s = (script && typeof script === 'object' ? script : {}) as Record<string, unknown>
+  const sorted = (v: unknown) =>
+    v && typeof v === 'object'
+      ? Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      : null
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        s.id ?? null,
+        s.entry ?? null,
+        s.source ?? null,
+        sorted(s.files),
+        sorted(s.budgets),
+      ]),
+    )
     .digest('hex')
     .slice(0, 24)
 }
@@ -276,6 +313,14 @@ export interface CreatorWorldStore {
     ifMatch: string,
     now: number,
   ): Promise<RestoredWorldVersion | 'conflict' | 'draft_not_kept' | null>
+  /** Keeps that the sandbox turned off one of the world's scripts (the latest stop per script); a gone world keeps none. */
+  recordScriptStop(
+    id: string,
+    stop: { scriptId: string; scriptVersion: string; fingerprint: string; reason: string },
+    now: number,
+  ): Promise<void>
+  /** The stops of these worlds whose script the world still has, exactly, with the version to put back. */
+  scriptStops(ids: readonly string[]): Promise<CreatorScriptStop[]>
   /** Removes the world and its place's rows. */
   remove(id: string): Promise<boolean>
 }
@@ -399,6 +444,52 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
               version: String(s?.version ?? ''),
             }))
           : null,
+      }))
+    },
+    async recordScriptStop(id, stop, now) {
+      await db.exec(sql`
+        INSERT INTO creator_world_script_stops (world_id, script_id, script_version, fingerprint, reason, stopped_at)
+        SELECT id, ${stop.scriptId}, ${stop.scriptVersion}, ${stop.fingerprint}, ${stop.reason}, ${now}
+        FROM creator_worlds WHERE id = ${id}
+        ON CONFLICT (world_id, script_id) DO UPDATE SET script_version = EXCLUDED.script_version,
+          fingerprint = EXCLUDED.fingerprint, reason = EXCLUDED.reason, stopped_at = EXCLUDED.stopped_at
+      `)
+    },
+    async scriptStops(ids) {
+      if (!ids.length) return []
+      const rows = await db.many<{
+        world_id: string
+        script_id: string
+        script_version: string
+        fingerprint: string
+        reason: string
+        stopped_at: number | string
+        scripts: unknown
+      }>(sql`
+        SELECT s.world_id, s.script_id, s.script_version, s.fingerprint, s.reason, s.stopped_at, w.scripts
+        FROM creator_world_script_stops s JOIN creator_worlds w ON w.id = s.world_id
+        WHERE s.world_id IN (${idList(ids)}) ORDER BY s.world_id, s.stopped_at DESC, s.script_id
+      `)
+      const has = (scripts: unknown, fingerprint: string) =>
+        Array.isArray(scripts) && scripts.some((s) => scriptFingerprint(s) === fingerprint)
+      // A stop of code the world no longer has (saved over, or a version put back) says nothing about it now.
+      const current = rows.filter((r) => has(r.scripts, r.fingerprint))
+      const worlds = [...new Set(current.map((r) => r.world_id))]
+      const kept = worlds.length
+        ? await db.many<{ world_id: string; version: number; scripts: unknown }>(sql`
+            SELECT world_id, version, scripts FROM creator_world_versions
+            WHERE world_id IN (${idList(worlds)}) AND scripts IS NOT NULL ORDER BY version DESC
+          `)
+        : []
+      return current.map((r) => ({
+        worldId: r.world_id,
+        scriptId: r.script_id,
+        scriptVersion: r.script_version,
+        reason: r.reason,
+        stoppedAt: Number(r.stopped_at),
+        restoreVersion:
+          kept.find((v) => v.world_id === r.world_id && !has(v.scripts, r.fingerprint))?.version ??
+          null,
       }))
     },
     async restoreVersion(id, version, ifMatch, now) {

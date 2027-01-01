@@ -41,7 +41,7 @@ import { everyonesWorlds, worldViewRef, type WorldAudiences } from './views.js'
  * publishes them; staff hide a world. Every write is counted per person (games.world.write, games.map.save).
  *
  *   GET    /api/worlds[?page=]        published worlds, newest first
- *   GET    /api/worlds/mine           the caller's worlds
+ *   GET    /api/worlds/mine           the caller's worlds, and their scripts the sandbox turned off (stopped_scripts)
  *   POST   /api/worlds                { title, summary? } → a new draft with an empty map
  *   GET    /api/worlds/:id            one world (published, or the caller's, or staff)
  *   GET    /api/worlds/:id/map        its map document, ETag = revision
@@ -350,8 +350,29 @@ export function createWorldRoutes(opts: WorldRouteOptions) {
       const worlds = await opts.store.listByOwner(user.subjectId)
       const team = await opts.store.listByMember(user.subjectId)
       const everyone = await everyonesWorlds([...worlds, ...team], audiences)
+      // The owner's scripts the sandbox turned off, by world, while the world still has that script (migration 0034),
+      // each with the version to put back. Null when they could not be read: the page says so, never "none".
+      const stops = await opts.store.scriptStops(worlds.map((w) => w.id)).then(
+        (rows) => {
+          const byWorld: Record<string, unknown[]> = {}
+          for (const r of rows)
+            (byWorld[r.worldId] ??= []).push({
+              script: r.scriptId,
+              version: r.scriptVersion,
+              reason: r.reason,
+              stopped_at: new Date(r.stoppedAt).toISOString(),
+              restore_version: r.restoreVersion,
+            })
+          return byWorld
+        },
+        (err: unknown) => {
+          opts.log.warn('creator script stops not read', { error: String(err) })
+          return null
+        },
+      )
       send(res, 200, {
         worlds: worlds.map((w) => ownerView(w, online(w.id), everyone.has(w.id))),
+        stopped_scripts: stops,
         // Worlds on someone else's team: edit and try them; their owner publishes, renames and deletes.
         team: team.map((w) => ({ ...ownerView(w, online(w.id), everyone.has(w.id)), role: 'editor' })),
         max: opts.perPerson,

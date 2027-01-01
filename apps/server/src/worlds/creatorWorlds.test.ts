@@ -10,6 +10,7 @@ import {
   InstanceRegistry,
   createCreatorWorldStore,
   openPgStore,
+  scriptFingerprint,
   type CreatorWorld,
   type InstanceLease,
 } from '@openvibe/persistence'
@@ -450,4 +451,110 @@ it("ties a world's scripts to its versions: a script over its tick budget is put
   expect(creatorScriptsOf(await worlds.scripts(world.id)).scripts.map((s) => s.version)).toEqual([
     '1.0.0',
   ])
+}, 30_000)
+
+it('keeps a script the sandbox turned off for its owner, with the version before it, while the world still has it', async () => {
+  const db = await openTestDb()
+  const worlds = createCreatorWorldStore(db)
+  const world = await worlds.create({
+    ownerSubject: KIM,
+    ownerName: 'kim',
+    title: 'Stops',
+    summary: '',
+    map: emptyMapV2(),
+    now: 1,
+  })
+  await worlds.update(world.id, { status: 'published' }, 2)
+  const script = (onTick: string) => ({
+    format: 'games-quickjs@1',
+    id: 'counter',
+    version: '1.0.0',
+    entry: 'counter.js',
+    hooks: ['onTick'],
+    source: `let n = 0; function onTick() { ${onTick} }`,
+  })
+  // Version 2 counts; version 3 keeps the same script version but never returns from its tick.
+  await worlds.saveScripts(world.id, [script('n++')], 3)
+  await worlds.saveScripts(world.id, [script('for (;;) n++')], 4)
+  const placeId = `world:${world.id}`
+  const roomStore = openPgStore(db, { placeId })
+  await roomStore.ensurePlace(world.title)
+  // A room started on the scripts stored now, as main.ts starts one: the host keeps its stops in the world's store.
+  const startRoom = async () => {
+    const { scripts } = creatorScriptsOf(await worlds.scripts(world.id))
+    const content = createContent([{ mods: scripts }], creatorWorldPack(world.id))
+    const host = await worldScriptsFactory(log, worlds)(content, placeId, 0, roomStore)
+    if (!host) throw new Error('no script host')
+    await host.start()
+    return host
+  }
+  const stops = () => worlds.scriptStops([world.id])
+  const room = await startRoom()
+  for (let tick = 1; tick <= 3; tick++) room.tick(tick, 1 / 30)
+  expect(room.status().map((s) => s.reason)).toEqual(['cpu'])
+  // The tick never waits on the write: it lands a moment later.
+  for (let i = 0; i < 100 && !(await stops()).length; i++)
+    await new Promise((r) => setTimeout(r, 10))
+  expect(await stops()).toEqual([
+    {
+      worldId: world.id,
+      scriptId: 'counter',
+      scriptVersion: '1.0.0',
+      reason: 'cpu',
+      stoppedAt: expect.any(Number),
+      restoreVersion: 2,
+    },
+  ])
+
+  // The owner puts version 2 back: the script that was turned off is gone, so the stop is no longer shown.
+  const seen = (await worlds.get(world.id))?.revision ?? ''
+  expect(await worlds.restoreVersion(world.id, 2, seen, 5)).toMatchObject({ scriptsChanged: true })
+  expect(await stops()).toEqual([])
+  // The old room still ticks until it stops and turns its script off again late: that stop is about code the world no
+  // longer has, and still shows nothing.
+  room.dispose()
+  await worlds.recordScriptStop(
+    world.id,
+    {
+      scriptId: 'counter',
+      scriptVersion: '1.0.0',
+      fingerprint: scriptFingerprint(script('for (;;) n++')),
+      reason: 'cpu',
+    },
+    6,
+  )
+  expect(await stops()).toEqual([])
+  // The same bad code saved again is that script again: its stop shows, with version 4 (the good one) to put back.
+  await worlds.saveScripts(world.id, [script('for (;;) n++')], 7)
+  expect((await stops()).map((s) => [s.scriptId, s.restoreVersion])).toEqual([['counter', 4]])
+
+  // A draft never published keeps no version: the stop shows without one to put back.
+  const draft = await worlds.create({
+    ownerSubject: KIM,
+    ownerName: 'kim',
+    title: 'Draft',
+    summary: '',
+    map: emptyMapV2(),
+    now: 8,
+  })
+  await worlds.saveScripts(draft.id, [script('for (;;) n++')], 9)
+  await worlds.recordScriptStop(
+    draft.id,
+    {
+      scriptId: 'counter',
+      scriptVersion: '1.0.0',
+      fingerprint: scriptFingerprint(script('for (;;) n++')),
+      reason: 'cpu',
+    },
+    10,
+  )
+  expect((await worlds.scriptStops([draft.id])).map((s) => s.restoreVersion)).toEqual([null])
+  // A world removed meanwhile keeps no stop, and recording one for it is not an error.
+  await worlds.remove(draft.id)
+  await worlds.recordScriptStop(
+    draft.id,
+    { scriptId: 'x', scriptVersion: '1.0.0', fingerprint: 'f', reason: 'cpu' },
+    11,
+  )
+  expect(await worlds.scriptStops([draft.id])).toEqual([])
 }, 30_000)

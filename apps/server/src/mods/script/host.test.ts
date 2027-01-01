@@ -83,6 +83,35 @@ async function boot(scripts: Record<string, FakeScript>, mods: ScriptMod[]) {
 }
 
 describe('ScriptModHost', () => {
+  it('reports a running mod it turns off, never a reload that failed to load', async () => {
+    let loads = 0
+    const factory: ModSandboxFactory = {
+      engine: 'fake',
+      async create() {
+        // The first load runs; the reload's candidate fails to load.
+        if (loads++ > 0) return { ok: false, reason: 'error', message: 'syntax' }
+        return {
+          ok: true,
+          sandbox: {
+            call: () => ({ ok: false, reason: 'cpu', message: 'interrupted' }),
+            dispose: () => {},
+          },
+        }
+      },
+    }
+    const stopped: [string, string][] = []
+    const host = new ScriptModHost([mod('hog')], factory, log, () => 0, {
+      onDisabled: (m, reason) => void stopped.push([m.id, reason]),
+    })
+    host.bind(recordingWorld())
+    await host.start()
+    expect(await host.reload(mod('hog'))).toMatchObject({ ok: false })
+    expect(stopped).toEqual([])
+    host.tick(1, 1 / 30)
+    host.tick(2, 1 / 30)
+    // Once, for the mod that ran and went over its budget.
+    expect(stopped).toEqual([['hog', 'cpu']])
+  })
   it('enforces key, value, count and total storage limits inside the mod', async () => {
     const errors: string[] = []
     const { host } = await boot(

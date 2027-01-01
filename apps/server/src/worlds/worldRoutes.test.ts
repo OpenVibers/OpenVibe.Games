@@ -1,7 +1,11 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { emptyMapV2, starterCreatorMap, type MapFileV2 } from '@openvibe/content'
-import { createCreatorWorldStore, type CreatorWorld } from '@openvibe/persistence'
+import {
+  createCreatorWorldStore,
+  scriptFingerprint,
+  type CreatorWorld,
+} from '@openvibe/persistence'
 import { openTestDb } from '@openvibe/persistence/testing'
 import { createConsoleLogger } from '@openvibe/shared'
 import { createRequire } from 'node:module'
@@ -1066,5 +1070,60 @@ describe('/api/worlds', () => {
     })
     expect((await call('GET', `/api/worlds/${id}`, 'kim')).status).toBe(404)
     expect((await call('GET', '/api/worlds/not-an-id')).status).toBe(404)
+  })
+
+  it('tells the owner alone about a script the sandbox turned off, and says when it could not check', async () => {
+    const { call, store } = await setup()
+    const id = String((await call('POST', '/api/worlds', 'kim', { title: 'Moon' })).body.id)
+    const bad = {
+      format: 'games-quickjs@1',
+      id: 'counter',
+      version: '1.0.0',
+      entry: 'counter.js',
+      hooks: ['onTick'],
+      source: 'function onTick() { for (;;) {} }',
+    }
+    expect((await call('PUT', `/api/worlds/${id}/scripts`, 'kim', { scripts: [bad] })).status).toBe(200)
+    await store.recordScriptStop(
+      id,
+      {
+        scriptId: 'counter',
+        scriptVersion: '1.0.0',
+        fingerprint: scriptFingerprint(bad),
+        reason: 'cpu',
+      },
+      Date.parse('2026-12-31T10:00:00Z'),
+    )
+    expect((await call('GET', '/api/worlds/mine', 'kim')).body.stopped_scripts).toEqual({
+      [id]: [
+        {
+          script: 'counter',
+          version: '1.0.0',
+          reason: 'cpu',
+          stopped_at: '2026-12-31T10:00:00.000Z',
+          restore_version: null,
+        },
+      ],
+    })
+    // An editor on the world's team sees the world, not its owner's stops; nobody else sees them at all.
+    const invite = await call('POST', `/api/worlds/${id}/invite`, 'kim')
+    expect((await call('POST', '/api/worlds/join', 'lee', { token: invite.body.token })).status).toBe(200)
+    const lee = await call('GET', '/api/worlds/mine', 'lee')
+    expect(lee.body.team).toHaveLength(1)
+    expect(lee.body.stopped_scripts).toEqual({})
+  })
+
+  it('answers null, not none, when the stops cannot be read', async () => {
+    const { call } = await setup(2, undefined, (base) => ({
+      ...base,
+      scriptStops: async () => {
+        throw new Error('database away')
+      },
+    }))
+    await call('POST', '/api/worlds', 'kim', { title: 'Moon' })
+    const mine = await call('GET', '/api/worlds/mine', 'kim')
+    expect(mine.status).toBe(200)
+    expect(mine.body.worlds).toHaveLength(1)
+    expect(mine.body.stopped_scripts).toBeNull()
   })
 })
