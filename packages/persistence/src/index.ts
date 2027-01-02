@@ -22,6 +22,7 @@ export {
   type CreatorWorld,
   type CreatorWorldVersion,
   type RestoredWorldVersion,
+  type LiveMapCheck,
   type CreatorWorldStatus,
   type CreatorWorldStore,
   type CreatorWorldView,

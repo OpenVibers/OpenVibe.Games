@@ -58,7 +58,7 @@ export async function seedExampleWorlds(opts: {
       const stored = await store.map(world.id)
       if (!stored || stored.revision !== mapRevision(parsed.map)) {
         const saved = await store.saveMap(world.id, parsed.map, null, now)
-        if (saved && saved !== 'conflict') world = saved
+        if (saved && saved !== 'conflict' && saved !== 'unplayable') world = saved
         action = 'revised'
         log.info('example world revised', { world: world.id, title: def.title })
       }
