@@ -56,6 +56,21 @@ export interface RestoredWorldVersion {
   scriptsChanged: boolean
 }
 
+/**
+ * A script of a world that the sandbox turned off (migration 0034), while the world still has that exact script.
+ * `restoreVersion` is the newest kept version whose recorded scripts do not have it, or null when none is kept.
+ */
+export interface CreatorScriptStop {
+  worldId: string
+  scriptId: string
+  scriptVersion: string
+  reason: string
+  stoppedAt: number
+  restoreVersion: number | null
+  /** scriptsRevision of the world's scripts this was read with: putting a version back sends it (restoreVersion). */
+  scriptsRevision: string
+}
+
 /** How many published versions each world keeps (a map is at most 2 MB). */
 export const WORLD_VERSIONS_KEPT = 10
 
@@ -159,6 +174,32 @@ export function mapRevision(map: unknown): string {
 export function scriptsRevision(scripts: unknown): string {
   return createHash('sha256')
     .update(JSON.stringify(Array.isArray(scripts) ? scripts : []))
+    .digest('hex')
+    .slice(0, 24)
+}
+
+/**
+ * Which code a script is: a hash of its id, entry, source, files, hooks and budgets, the same for the stored list and
+ * for the loaded mod. A script saved with other code, hooks or budgets (even under the same version) is another
+ * script: taking out the hook that ran too long is a fix, like changing its code.
+ */
+export function scriptFingerprint(script: unknown): string {
+  const s = (script && typeof script === 'object' ? script : {}) as Record<string, unknown>
+  const sorted = (v: unknown) =>
+    v && typeof v === 'object'
+      ? Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      : null
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        s.id ?? null,
+        s.entry ?? null,
+        s.source ?? null,
+        sorted(s.files),
+        Array.isArray(s.hooks) ? [...(s.hooks as unknown[])].map(String).sort() : null,
+        sorted(s.budgets),
+      ]),
+    )
     .digest('hex')
     .slice(0, 24)
 }
@@ -283,9 +324,10 @@ export interface CreatorWorldStore {
    * `ifMatch` is the map revision the owner saw: a world whose map changed since answers 'conflict'. Work that is no
    * kept version (an unpublished draft's map, or its scripts when the version would replace them) is never
    * overwritten and answers 'draft_not_kept'. A version whose map and scripts are the world's already changes nothing
-   * (same revision, no new version). Answers the world and whether its scripts changed, or null when the world or
-   * that version is gone. With `playable`, a version whose map would replace a published world's and fails it puts
-   * nothing back (map nor scripts) and answers 'unplayable'.
+   * (same revision, no new version). With `playable`, a version whose map would replace a published world's and fails
+   * it puts nothing back (map nor scripts) and answers 'unplayable'. `scriptsIfMatch`, when sent, is the
+   * scriptsRevision the caller saw (a script the sandbox turned off, on /worlds): scripts saved since answer 'conflict'
+   * too. Answers the world and whether its scripts changed, or null when the world or that version is gone.
    */
   restoreVersion(
     id: string,
@@ -293,7 +335,20 @@ export interface CreatorWorldStore {
     ifMatch: string,
     now: number,
     playable?: LiveMapCheck,
+    scriptsIfMatch?: string | null,
   ): Promise<RestoredWorldVersion | 'conflict' | 'draft_not_kept' | 'unplayable' | null>
+  /**
+   * Keeps that the sandbox turned off one of the world's scripts (the latest stop per script), checked right before the
+   * write: a gone world, or one that no longer has that exact script (a room still stopping, or a write that came late
+   * after a save or a restore), keeps nothing, so it never replaces the stop of the script the world has now.
+   */
+  recordScriptStop(
+    id: string,
+    stop: { scriptId: string; scriptVersion: string; fingerprint: string; reason: string },
+    now: number,
+  ): Promise<void>
+  /** The stops of these worlds whose script the world still has, exactly, with the version to put back. */
+  scriptStops(ids: readonly string[]): Promise<CreatorScriptStop[]>
   /** Removes the world and its place's rows. */
   remove(id: string): Promise<boolean>
 }
@@ -421,10 +476,67 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
           : null,
       }))
     },
-    async restoreVersion(id, version, ifMatch, now, playable) {
+    async recordScriptStop(id, stop, now) {
+      await db.tx(async () => {
+        // Locked against a save or a restore landing between this check and the write.
+        const world = await db.maybe<{ scripts: unknown }>(
+          sql`SELECT scripts FROM creator_worlds WHERE id = ${id} FOR SHARE`,
+        )
+        const has =
+          Array.isArray(world?.scripts) &&
+          world.scripts.some((s) => scriptFingerprint(s) === stop.fingerprint)
+        if (!has) return
+        await db.exec(sql`
+          INSERT INTO creator_world_script_stops (world_id, script_id, script_version, fingerprint, reason, stopped_at)
+          SELECT id, ${stop.scriptId}, ${stop.scriptVersion}, ${stop.fingerprint}, ${stop.reason}, ${now}
+          FROM creator_worlds WHERE id = ${id}
+          ON CONFLICT (world_id, script_id) DO UPDATE SET script_version = EXCLUDED.script_version,
+            fingerprint = EXCLUDED.fingerprint, reason = EXCLUDED.reason, stopped_at = EXCLUDED.stopped_at
+        `)
+      })
+    },
+    async scriptStops(ids) {
+      if (!ids.length) return []
+      const rows = await db.many<{
+        world_id: string
+        script_id: string
+        script_version: string
+        fingerprint: string
+        reason: string
+        stopped_at: number | string
+        scripts: unknown
+      }>(sql`
+        SELECT s.world_id, s.script_id, s.script_version, s.fingerprint, s.reason, s.stopped_at, w.scripts
+        FROM creator_world_script_stops s JOIN creator_worlds w ON w.id = s.world_id
+        WHERE s.world_id IN (${idList(ids)}) ORDER BY s.world_id, s.stopped_at DESC, s.script_id
+      `)
+      const has = (scripts: unknown, fingerprint: string) =>
+        Array.isArray(scripts) && scripts.some((s) => scriptFingerprint(s) === fingerprint)
+      // A stop of code the world no longer has (saved over, or a version put back) says nothing about it now.
+      const current = rows.filter((r) => has(r.scripts, r.fingerprint))
+      const worlds = [...new Set(current.map((r) => r.world_id))]
+      const kept = worlds.length
+        ? await db.many<{ world_id: string; version: number; scripts: unknown }>(sql`
+            SELECT world_id, version, scripts FROM creator_world_versions
+            WHERE world_id IN (${idList(worlds)}) AND scripts IS NOT NULL ORDER BY version DESC
+          `)
+        : []
+      return current.map((r) => ({
+        worldId: r.world_id,
+        scriptId: r.script_id,
+        scriptVersion: r.script_version,
+        reason: r.reason,
+        stoppedAt: Number(r.stopped_at),
+        restoreVersion:
+          kept.find((v) => v.world_id === r.world_id && !has(v.scripts, r.fingerprint))?.version ??
+          null,
+        scriptsRevision: scriptsRevision(r.scripts),
+      }))
+    },
+    async restoreVersion(id, version, ifMatch, now, playable, scriptsIfMatch = null) {
       return db.tx(async () => {
-        const world = await db.maybe<{ revision: string; status: string }>(
-          sql`SELECT revision, status FROM creator_worlds WHERE id = ${id} FOR UPDATE`,
+        const world = await db.maybe<{ revision: string; status: string; scripts: unknown }>(
+          sql`SELECT revision, status, scripts FROM creator_worlds WHERE id = ${id} FOR UPDATE`,
         )
         if (!world) return null
         const kept = await db.maybe<{ map: unknown; same: boolean }>(sql`
@@ -433,6 +545,9 @@ export function createCreatorWorldStore(db: Db): CreatorWorldStore {
         `)
         if (!kept) return null
         if (ifMatch !== world.revision) return 'conflict' as const
+        // Scripts saved since the caller looked (a fix in another tab, a team editor's save) are not replaced either.
+        if (scriptsIfMatch && scriptsIfMatch !== scriptsRevision(world.scripts))
+          return 'conflict' as const
         // Checked before anything is written: a refused version leaves the map and the scripts as they are.
         if (playable && world.status === 'published' && !kept.same && !passes(playable, kept.map))
           return 'unplayable' as const

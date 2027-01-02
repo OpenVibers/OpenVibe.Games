@@ -11,6 +11,7 @@ import {
   WORLD_VERSIONS_KEPT,
   createCreatorWorldStore,
   mapRevision,
+  scriptsRevision,
   type CreatorWorldStore,
 } from './creatorWorlds.js'
 
@@ -655,6 +656,51 @@ describe('creator worlds store', () => {
     // A dry version goes back as before.
     expect(await store.restoreVersion(world.id, 1, revision, 11, dry)).toMatchObject({
       world: { version: 6 },
+    })
+    expect((await store.map(world.id))?.map).toMatchObject({ spawn: [2, 1, 2] })
+  })
+
+  it('a put-back with both checks: scripts saved since answer conflict before the ground check, then the ground check holds', async () => {
+    const db = await openTestDb()
+    const store = createCreatorWorldStore(db)
+    const dry = (map: unknown) => ((map as { spawn?: number[] }).spawn?.[0] ?? 99) < 50
+    const world = await store.create({
+      ownerSubject: KIM,
+      ownerName: 'kim',
+      title: 'Reef',
+      summary: '',
+      map: { ...MAP, spawn: [1, 1, 1] },
+      now: 1,
+    })
+    await store.saveMap(world.id, { ...MAP, spawn: [2, 1, 2] }, null, 2)
+    await store.update(world.id, { status: 'published' }, 3)
+    const wet = { ...MAP, spawn: [91, 1, 1] }
+    await store.saveMap(world.id, wet, null, 4)
+    await store.saveScripts(world.id, [{ id: 'a', version: '1.0.0' }], 5)
+    await store.saveMap(world.id, { ...MAP, spawn: [3, 1, 3] }, null, 6)
+    // The card read these scripts; another tab then saves new ones.
+    const seen = scriptsRevision(await store.scripts(world.id))
+    await store.saveScripts(world.id, [{ id: 'b', version: '1.0.0' }], 7)
+    const now = scriptsRevision(await store.scripts(world.id))
+    const before = await store.get(world.id)
+    const revision = before?.revision ?? ''
+    const versions = await store.versions(world.id)
+    const wetVersion = versions.find((v) => v.revision === mapRevision(wet))?.version ?? 0
+    expect(wetVersion).toBeGreaterThan(0)
+    // Stale scripts: refused as stale whatever the map, and nothing changes.
+    expect(await store.restoreVersion(world.id, wetVersion, revision, 8, dry, seen)).toBe(
+      'conflict',
+    )
+    expect(await store.restoreVersion(world.id, 1, revision, 8, dry, seen)).toBe('conflict')
+    // Current scripts: the ground check still refuses the wet version.
+    expect(await store.restoreVersion(world.id, wetVersion, revision, 9, dry, now)).toBe(
+      'unplayable',
+    )
+    expect(await store.get(world.id)).toMatchObject({ version: before?.version, revision })
+    expect(await store.scripts(world.id)).toEqual([{ id: 'b', version: '1.0.0' }])
+    // Current scripts and a dry version: it goes back.
+    expect(await store.restoreVersion(world.id, 1, revision, 10, dry, now)).toMatchObject({
+      world: { status: 'published' },
     })
     expect((await store.map(world.id))?.map).toMatchObject({ spawn: [2, 1, 2] })
   })

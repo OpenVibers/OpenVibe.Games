@@ -1,7 +1,14 @@
-import type { ContentRegistry, ScriptCapability } from '@openvibe/content'
+import {
+  creatorWorldOf,
+  type ContentRegistry,
+  type ScriptCapability,
+  type ScriptMod,
+} from '@openvibe/content'
 import {
   InstanceRegistry,
   openPgStore,
+  scriptFingerprint,
+  type CreatorWorldStore,
   type InstanceLease,
   type PersistenceStore,
 } from '@openvibe/persistence'
@@ -40,10 +47,15 @@ export interface WorldHubDeps {
 
 /**
  * The QuickJS host for a room of a world with scripts (GAMES_CREATOR_SCRIPTS): each mod has what it asked for (all four
- * capabilities are scoped to the room and the world's own storage); budgets and strikes are the host's own.
+ * capabilities are scoped to the room and the world's own storage); budgets and strikes are the host's own. A script
+ * the host turns off goes to `stops` (main.ts: the world's store, for its owner on /worlds); the tick never waits on it.
  */
-export function worldScriptsFactory(log: Logger): NonNullable<WorldHubDeps['scriptsFor']> {
+export function worldScriptsFactory(
+  log: Logger,
+  stops?: Pick<CreatorWorldStore, 'recordScriptStop'>,
+): NonNullable<WorldHubDeps['scriptsFor']> {
   return async (content, placeId, slot, store) => {
+    const worldId = creatorWorldOf(placeId)
     const { createQuickJsSandboxFactory } = await import('../mods/script/quickjs.js')
     const grants = Object.fromEntries(
       content.allMods().map((mod) => [mod.id, mod.granted ?? ['players.read', 'world.emit']]),
@@ -57,6 +69,29 @@ export function worldScriptsFactory(log: Logger): NonNullable<WorldHubDeps['scri
         placeSeed: slot === 0 ? placeId : `${placeId}:${slot}`,
         grants,
         storage: new PgScriptStorage(store.mods, placeId, log),
+        ...(stops && worldId
+          ? {
+              onDisabled: (mod: ScriptMod, reason: string) =>
+                void stops
+                  .recordScriptStop(
+                    worldId,
+                    {
+                      scriptId: mod.id,
+                      scriptVersion: mod.version,
+                      fingerprint: scriptFingerprint(mod),
+                      reason,
+                    },
+                    Date.now(),
+                  )
+                  .catch((err: unknown) =>
+                    log.warn('creator script stop not kept', {
+                      world: worldId,
+                      mod: mod.id,
+                      error: String(err),
+                    }),
+                  ),
+            }
+          : {}),
       },
     )
   }

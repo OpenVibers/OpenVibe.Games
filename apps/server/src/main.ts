@@ -848,7 +848,7 @@ async function main(): Promise<void> {
     metrics,
     log,
     contentFor: contentForWorld,
-    ...(config.creatorScripts ? { scriptsFor: worldScriptsFactory(scriptLog) } : {}),
+    ...(config.creatorScripts ? { scriptsFor: worldScriptsFactory(scriptLog, creatorWorlds) } : {}),
   })
   const worldHost = new CreatorWorldHost({
     store: creatorWorlds,

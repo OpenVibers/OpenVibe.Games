@@ -19,6 +19,8 @@ interface World {
   play_url: string
   status?: 'draft' | 'published' | 'hidden'
   edit_url?: string
+  /** The map revision the owner sees (If-Match when putting a version back). */
+  revision?: string
   /** `version`: the source's published version that was copied (migration 0025), null when unknown. */
   remixed_from?: {
     id: string
@@ -42,6 +44,22 @@ interface Mine {
   team?: World[]
   max: number
   staff: boolean
+  /**
+   * Your worlds' scripts the sandbox turned off, by world, while the world still has that script; null when they could
+   * not be read. A server from before this list leaves it out.
+   */
+  stopped_scripts?: Record<string, ScriptStop[]> | null
+}
+
+interface ScriptStop {
+  script: string
+  version: string
+  reason: string
+  stopped_at: string
+  /** The newest kept version without this script, or null when none is kept. */
+  restore_version: number | null
+  /** The world's scripts this was read with (If-Scripts-Match when putting the version back). */
+  scripts_revision?: string
 }
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
@@ -232,7 +250,72 @@ function publishedCard(world: World, staff: boolean): HTMLElement {
   return card
 }
 
-function mineCard(world: World): HTMLElement {
+const STOP_WHY: Record<string, string> = {
+  cpu: 'it ran too long on a tick',
+  memory: 'it used too much memory',
+  stack: 'it went too deep',
+  error: 'it kept failing',
+}
+
+/** A script the sandbox turned off, on its world's card: why, and a button that puts back the version before it. */
+function stopNotice(world: World, stop: ScriptStop): HTMLElement {
+  const why = STOP_WHY[stop.reason] ?? 'it went over a limit'
+  const box = el(
+    'div',
+    { className: 'stopped' },
+    el('p', { text: `Script “${stop.script}” ${stop.version} was turned off: ${why}.` }),
+  )
+  const version = stop.restore_version
+  if (version !== null && world.revision)
+    box.append(
+      button(
+        `Put back version ${version}`,
+        (b) => void putBack(b, world, version, stop.scripts_revision),
+        'primary',
+      ),
+    )
+  else box.append(el('p', { text: 'Fix it in Scripts and save, or remove it.' }))
+  return box
+}
+
+async function putBack(
+  b: HTMLButtonElement,
+  world: World,
+  version: number,
+  scriptsRevision?: string,
+): Promise<void> {
+  if (
+    !confirm(
+      `Put back version ${version} of “${world.title}”? Its map and scripts replace the ones it has now, and anyone in it is asked to join again.`,
+    )
+  )
+    return
+  b.disabled = true
+  let said: string
+  try {
+    // The map and scripts this card was drawn with: a world changed since (a fix saved in another tab or by a team
+    // editor) is refused, never overwritten.
+    await api(`/api/worlds/${world.id}/versions/${version}/restore`, {
+      method: 'POST',
+      headers: {
+        'if-match': world.revision ?? '',
+        ...(scriptsRevision ? { 'if-scripts-match': scriptsRevision } : {}),
+      },
+    })
+    said = `Version ${version} of “${world.title}” is back.`
+  } catch (err) {
+    said =
+      err instanceof ApiError && err.message === 'stale_revision'
+        ? `“${world.title}” changed since this page loaded. Nothing was put back; look again.`
+        : err instanceof Error
+          ? err.message
+          : 'That did not work. Try again.'
+  }
+  await loadMine()
+  mineStatus.textContent = said
+}
+
+function mineCard(world: World, stops: ScriptStop[] = []): HTMLElement {
   const status = world.status ?? 'draft'
   const label = status === 'published' ? 'Published' : status === 'hidden' ? 'Taken down' : 'Draft'
   const card = el(
@@ -286,6 +369,7 @@ function mineCard(world: World): HTMLElement {
         text: 'Staff took this world down. You can still edit it; ask on openvibe.help to bring it back.',
       }),
     )
+  for (const stop of stops) card.append(stopNotice(world, stop))
   card.append(actions)
   return card
 }
@@ -696,14 +780,25 @@ async function loadMine(): Promise<void> {
     signedOut.hidden = true
     signedIn.hidden = false
     yoursButton.hidden = false
-    mineGrid.replaceChildren(...mine.worlds.map(mineCard), ...(mine.team ?? []).map(teamCard))
+    const stops = mine.stopped_scripts
+    mineGrid.replaceChildren(
+      ...mine.worlds.map((w) => mineCard(w, stops?.[w.id] ?? [])),
+      ...(mine.team ?? []).map(teamCard),
+    )
     const full = mine.worlds.length >= mine.max
     createButton.disabled = full
-    mineStatus.textContent = mine.worlds.length
-      ? full
-        ? `You have ${mine.max} worlds, the most one person keeps. Delete one to make another.`
-        : ''
-      : 'No worlds yet. Give your first one a title and open it in the editor.'
+    mineStatus.textContent = [
+      mine.worlds.length
+        ? full
+          ? `You have ${mine.max} worlds, the most one person keeps. Delete one to make another.`
+          : ''
+        : 'No worlds yet. Give your first one a title and open it in the editor.',
+      stops === null && mine.worlds.length
+        ? 'Could not check for scripts that were turned off just now. Refresh to try again.'
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       signedOut.hidden = false

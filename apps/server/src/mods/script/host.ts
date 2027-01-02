@@ -184,6 +184,8 @@ export class ScriptModHost {
       placeSeed?: string
       grants?: Readonly<Record<string, readonly ScriptCapability[]>>
       storage?: ScriptStorage
+      /** A running mod was turned off (a creator world keeps it for its owner). Never a reload's or add's candidate. */
+      onDisabled?: (mod: ScriptMod, reason: SandboxFailureReason) => void
     } = {},
   ) {
     this.slots = mods.map((mod) => ({
@@ -471,6 +473,12 @@ export class ScriptModHost {
       reason,
       message: message.slice(0, 500),
     })
+    if (!this.slots.includes(slot)) return
+    try {
+      this.options.onDisabled?.(slot.mod, reason)
+    } catch (err) {
+      this.log.warn('script mod stop not kept', { mod: slot.mod.id, error: String(err) })
+    }
   }
 
   /** The functions behind `game`; each knows its mod, so no mod can act as another. */

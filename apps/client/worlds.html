@@ -202,6 +202,25 @@
         color: var(--text-dim);
         overflow-wrap: anywhere;
       }
+      /* A script the sandbox turned off: the owner's notice, with the button that puts back the version before it. */
+      .card .stopped {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--warn);
+        border-radius: 10px;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      .card .stopped p {
+        margin: 0;
+      }
+      .card .stopped button {
+        min-height: 44px;
+        max-width: 100%;
+      }
       .card .actions {
         display: flex;
         flex-wrap: wrap;
