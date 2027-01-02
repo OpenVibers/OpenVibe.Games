@@ -312,5 +312,5 @@ between services.
 - openvibe-contracts: v0.525.0
 - openvibe-sdk: v0.275.0
 - openvibe-shared: v4.613.0
-- openvibe-publishing: v1.21.0
+- openvibe-publishing: v1.23.0
 <!-- versions:end -->
