@@ -1178,6 +1178,17 @@ button.primary {
   .toolbar-right .tb-word {
     display: none;
   }
+  /* The status line is longer than a phone's bar, so it pushed the message out of sight entirely and a refused save
+     looked like nothing had happened. The line gives way; the message keeps three quarters of the bar. */
+  .status-line {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status-message {
+    flex: none;
+    max-width: 75%;
+  }
 }
 @media (min-width: 701px) {
   .toolbar-right .tb-short {

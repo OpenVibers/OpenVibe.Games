@@ -76,6 +76,7 @@ import { PaintSurfaceRegistry } from './materials/paintSurfaceRegistry.js'
 import { buildShell } from './ui/editorShell.js'
 import { createEditorUi } from './ui/editorUi.js'
 import { createSaveController } from './net/saveController.js'
+import { createLockGate, type GateConnection } from './collaboration/lockGate.js'
 import { fetchMap, mapEndpoints } from './net/mapEndpoints.js'
 import { editorToken, ssoToken } from './net/editorToken.js'
 import { ActionRouter } from './input/actionRouter.js'
@@ -339,39 +340,20 @@ export async function bootEditor(): Promise<void> {
   }
 
   /**
-   * The gate every mutation goes through.
-   *
-   * "Nobody else holds it" is NOT permission — that is exactly how a
-   * server-authoritative lock system ends up never being acquired, with both
-   * editors deciding they may proceed and the arbitration never running. A
-   * mutation happens only once the server has actually granted the lock.
-   *
-   * Returns true when the caller may proceed NOW. Otherwise it has either
-   * requested the lock (and `then` will run on the grant) or reported why
-   * not.
+   * The gate every mutation goes through (`collaboration/lockGate.ts`): a
+   * mutation happens once the server has granted its lock, and what changed
+   * while nobody could arbitrate is remembered from the document itself, so
+   * the save asks before it publishes it. The connection is created further
+   * down; until then nobody can arbitrate.
    */
-  const withLock = (ids: readonly string[], then: () => void): boolean => {
-    const wanted = ids.filter((id) => doc.has(id))
-    if (wanted.length === 0) return false
-    // No session means nobody to arbitrate with. Refusing to edit offline
-    // would make the editor unusable without a collaboration token, and
-    // there is no one whose work could be trampled.
-    if (!connection.connected() || connection.ownsAll(wanted)) {
-      then()
-      return true
-    }
-    const blocked = wanted.find((id) => connection.isLockedByOther(id))
-    if (blocked !== undefined) {
-      ui.setMessage(
-        `🔒 ${blocked} is being edited by ${connection.lockOwner(blocked) ?? 'someone'}`,
-      )
-      return false
-    }
-    // All-or-nothing: a group edit that could only move half its members is
-    // worse than one that does not start.
-    connection.acquire(wanted, then)
-    return false
-  }
+  let liveConnection: GateConnection | null = null
+  const lockGate = createLockGate({
+    doc,
+    history,
+    connection: () => liveConnection,
+    setMessage: (m) => ui.setMessage(m),
+  })
+  const withLock = lockGate.withLock
 
   /**
    * Locks follow the selection, and are given back when it shrinks.
@@ -617,8 +599,16 @@ export async function bootEditor(): Promise<void> {
     if (!made) return
     // Spawn is a singleton: placing it again moves the one that exists.
     if (made.kind === 'spawn' && doc.has('spawn')) {
-      const cmd = setProperties(doc, 'spawn', made.object, 'move spawn')
-      if (cmd) history.apply(cmd)
+      // Moving the spawn edits an object that exists, and a colleague may
+      // hold it. Selecting it first makes its lock follow the selection, so
+      // it is given back on deselect like any other.
+      selection.replace('spawn')
+      const moveSpawn = (): void => {
+        const cmd = setProperties(doc, 'spawn', made.object, 'move spawn')
+        if (cmd) history.apply(cmd)
+        ui.refreshAll()
+      }
+      if (!withLock(['spawn'], moveSpawn)) return
     } else {
       history.apply(addObject(made.kind, made.object as never, `place ${made.kind}`))
     }
@@ -736,6 +726,7 @@ export async function bootEditor(): Promise<void> {
     history,
     bootRevision,
     onAdopt: (map) => {
+      lockGate.offlineEdits.clear()
       doc.replaceFromRemote(map)
       registerCustomTextures(doc.textures() as MapTextureEntry[])
       history.rebase()
@@ -745,6 +736,7 @@ export async function bootEditor(): Promise<void> {
     paintSurfaces,
     setMessage: (m) => ui.setMessage(m),
     endpoints,
+    gate: lockGate.saveGate,
   })
 
   const connection = endpoints.collaboration
@@ -779,6 +771,7 @@ export async function bootEditor(): Promise<void> {
         },
       })
     : (await import('./collaboration/soloConnection.js')).createSoloConnection()
+  liveConnection = connection
 
   // ── UI ──────────────────────────────────────────────────────────────
   const bindings = loadBindings(localStorage.getItem('openvibe.editor.bindings'))
@@ -831,6 +824,7 @@ export async function bootEditor(): Promise<void> {
     env,
     connection,
     saveController,
+    undo: lockGate.undo,
     bindings,
     bindingOf,
     onPreferences: applyPreferences,
@@ -950,7 +944,9 @@ export async function bootEditor(): Promise<void> {
       setMessage: (m) => ui.setMessage(m),
     })
     void versions.load()
-    document.getElementById('dock-tab-versions')?.addEventListener('click', () => void versions.load())
+    document
+      .getElementById('dock-tab-versions')
+      ?.addEventListener('click', () => void versions.load())
   }
   /** /editor?world=<id>&asset=<id> (the store's "Use in a world"): places that build once the map is ready. */
   const placeAssetFromUrl = async (): Promise<void> => {
@@ -986,11 +982,11 @@ export async function bootEditor(): Promise<void> {
         applyPreferences()
         return true
       case 'edit.undo':
-        history.undo()
+        lockGate.undo()
         ui.refreshAll()
         return true
       case 'edit.redo':
-        history.redo()
+        lockGate.redo()
         ui.refreshAll()
         return true
       case 'edit.duplicate':
@@ -1112,7 +1108,9 @@ export async function bootEditor(): Promise<void> {
   if (!ssoToken()) {
     ui.setMessage('Sign in with OpenVibe (top right) before editing')
   } else if (endpoints.worldId) {
-    ui.setMessage('Your world: saving updates it at once. Only you and the people you share it with can join until you publish it from /worlds.')
+    ui.setMessage(
+      'Your world: saving updates it at once. Only you and the people you share it with can join until you publish it from /worlds.',
+    )
   }
   connection.connect()
   // Offer any unsaved work from a previous session. Never automatic: a
@@ -1144,6 +1142,7 @@ export async function bootEditor(): Promise<void> {
     strokeTargetId: () => strokeTargetId,
     placeModel,
     withLock,
+    lockGate,
     refreshPivot,
   })
 }

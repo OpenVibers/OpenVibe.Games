@@ -203,6 +203,27 @@ describe('architecture audit: completed systems keep their guarantees', () => {
     expect((app.match(/withLock\(/g) ?? []).length).toBeGreaterThan(4)
   })
 
+  it('remembers what was changed while nobody could arbitrate', () => {
+    // The disconnected branch of the lock gate is offline editing by design,
+    // and the save publishes the whole document with no lock in the way: the
+    // ids it lets through must be remembered, and the save must ask first.
+    // They are taken from the document's own change stream, because undo,
+    // redo and the spawn move change it without passing through withLock.
+    const gate = fileText('apps/client/src/editor/collaboration/lockGate.ts')
+    expect(gate, 'offline edits come from the document').toMatch(
+      /doc\.subscribe[\s\S]*offlineEdits\.note\(/,
+    )
+    const app = fileText('apps/client/src/editor/editorApp.ts')
+    expect(app, 'the save should ask before it publishes').toContain('gate: lockGate.saveGate')
+    const save = fileText('apps/client/src/editor/net/saveController.ts')
+    expect(save, 'a stored save publishes what it carried').toContain('gate?.published(')
+    // Undo and redo go through the gate wherever they are offered.
+    for (const file of ['editorApp.ts', 'ui/editorUi.ts', 'devProbe.ts'])
+      expect(fileText(`apps/client/src/editor/${file}`), file).not.toMatch(
+        /history\.(undo|redo)\(\)/,
+      )
+  })
+
   it('makes the harness probe obey the same gate', () => {
     // `groupMove` once bypassed withLock, which made the collaboration suite
     // prove nothing: it "moved" objects Bob was never granted.

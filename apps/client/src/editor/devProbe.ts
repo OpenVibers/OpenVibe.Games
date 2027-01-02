@@ -41,6 +41,7 @@ import type { GizmoController } from './viewport/gizmoController.js'
 import type { TransformSession } from './viewport/transformSession.js'
 import { TerrainView } from './viewport/views/index.js'
 import type { EditorUi } from './ui/editorUi.js'
+import type { LockGate } from './collaboration/lockGate.js'
 
 /** Everything the probe reads. Live references, resolved at call time. */
 export interface EditorProbeDeps {
@@ -67,6 +68,8 @@ export interface EditorProbeDeps {
   strokeTargetId: () => string | null
   placeModel: (modelId: string) => void
   withLock: (ids: readonly string[], then: () => void) => boolean
+  /** Undo/redo go through the same gate as the editor's own. */
+  lockGate: Pick<LockGate, 'undo' | 'redo'>
   refreshPivot: () => void
 }
 
@@ -170,11 +173,11 @@ export function installEditorProbe(d: EditorProbeDeps): void {
     },
     selectByIds: (ids: string[]) => d.selection.replaceMany(ids),
     undo: () => {
-      d.history.undo()
+      d.lockGate.undo()
       d.ui.refreshAll()
     },
     redo: () => {
-      d.history.redo()
+      d.lockGate.redo()
       d.ui.refreshAll()
     },
     setCameraPose: (pos: number[], rot: number[]) => {
