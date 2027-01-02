@@ -34,11 +34,24 @@ export interface SaveControllerOptions {
   setMessage: (m: string) => void
   /** Where the map is read and saved (default: the place's own map). */
   endpoints?: MapEndpoints
+  /** Asked before a save publishes, and told once one is stored. */
+  gate?: SaveGate
+}
+
+/**
+ * What the save asks before it publishes the whole document (the lock gate's
+ * record of what nobody could arbitrate), and tells once a save is stored.
+ */
+export interface SaveGate {
   /**
    * Why this save may not go out yet, or null when it may. A reason means
    * nothing is sent and nothing local is marked saved.
    */
-  saveRefusal?: () => string | null
+  refusal: () => string | null
+  /** A mark for what the document serialised now contains. */
+  checkpoint: () => number
+  /** The save serialised at `checkpoint` was stored. */
+  published: (checkpoint: number) => void
 }
 
 export interface SaveController {
@@ -133,7 +146,8 @@ export function createSaveController(opts: SaveControllerOptions): SaveControlle
   }
 
   const save = async (): Promise<void> => {
-    const refusal = opts.saveRefusal?.() ?? null
+    const gate = opts.gate
+    const refusal = gate?.refusal() ?? null
     if (refusal) {
       setMessage(refusal)
       return
@@ -141,6 +155,15 @@ export function createSaveController(opts: SaveControllerOptions): SaveControlle
     const token = tokenOf()
     setMessage('saving…')
     await uploadDirtyMasks()
+    // The masks took round trips, and a colleague may have been granted a
+    // lock (or the socket dropped) meanwhile: ask again, with nothing awaited
+    // between this answer and the send.
+    const late = gate?.refusal() ?? null
+    if (late) {
+      setMessage(late)
+      return
+    }
+    const checkpoint = gate?.checkpoint()
     const file = serialize()
     let resp: Response
     try {
@@ -162,6 +185,9 @@ export function createSaveController(opts: SaveControllerOptions): SaveControlle
     const served = resp.headers.get('etag')?.replace(/"/g, '')
     if (served) baseRevision = served
     if (resp.ok) {
+      // What this save carried is published; a change made after it was
+      // serialised is not, and stays with the gate.
+      if (checkpoint !== undefined) gate?.published(checkpoint)
       history.markSaved()
       nonHistoryDirt = false
       remoteDoc = file

@@ -47,6 +47,8 @@ export interface EditorUiOptions {
   env: Environment
   connection: EditorConnectionView
   saveController: SaveController
+  /** One undo step through the lock gate; false when none was taken. */
+  undo: () => boolean
   bindings: Record<string, Binding>
   bindingOf: (action: string) => Binding
   assets: AssetController
@@ -148,7 +150,9 @@ export function createEditorUi(opts: EditorUiOptions): EditorUi {
   )
 
   const historyPanel = new HistoryPanel(shell.dockPanels['history']!, (steps) => {
-    for (let i = 0; i < Math.abs(steps); i++) history.undo()
+    // Through the lock gate: a step that touches what a colleague holds is
+    // taken back, and the jump stops there.
+    for (let i = 0; i < Math.abs(steps); i++) if (!opts.undo()) break
     refreshAll()
   })
 

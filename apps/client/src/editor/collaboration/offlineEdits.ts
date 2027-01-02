@@ -10,6 +10,10 @@
  * table still shows another editor holding one of them, and while the socket is down at all (nobody can then say who
  * holds what). Nothing is taken: a lock nobody is editing under any more would block a colleague with no one to
  * release it. An edit made under a granted lock needs none of this — it was arbitrated when it happened.
+ *
+ * An id is forgotten once a save that contained its change was stored (it is published; a colleague who selects it
+ * later must not block every save after that) or when the server's document replaced the local one. A change made
+ * after the save was serialised is newer than what was stored and stays remembered.
  */
 import type { EditorConnection } from './editorConnection.js'
 
@@ -19,26 +23,41 @@ export type LockTable = Pick<EditorConnection, 'connected' | 'isLockedByOther' |
 export interface OfflineEdits {
   /** Remember ids changed while nobody could arbitrate. */
   note(ids: readonly string[]): void
-  /** Why the save may not go out yet, or null when it may. */
-  refusal(locks: LockTable): string | null
+  /** Why the save may not go out yet, or null when it may. No lock table yet means nobody can arbitrate. */
+  refusal(locks: LockTable | null): string | null
+  /** A mark for what a document serialised now contains; hand it to `published` once that save is stored. */
+  checkpoint(): number
+  /** The save serialised at `checkpoint` was stored: every change noted up to it is published. */
+  published(checkpoint: number): void
   /** The document was replaced: nothing local is left to protect. */
   clear(): void
+  /** The ids still remembered (tests, diagnostics). */
+  pending(): string[]
 }
 
 export function createOfflineEdits(): OfflineEdits {
-  const ids = new Set<string>()
+  /** id → the sequence number of its latest offline change. */
+  const ids = new Map<string, number>()
+  let seq = 0
   return {
     note: (list) => {
-      for (const id of list) ids.add(id)
+      if (list.length === 0) return
+      seq++
+      for (const id of list) ids.set(id, seq)
     },
     refusal: (locks) => {
       if (ids.size === 0) return null
-      if (!locks.connected()) return 'Not saved — reconnect, then Save again'
-      const held = [...ids].find((id) => locks.isLockedByOther(id))
+      if (!locks || !locks.connected()) return 'Not saved — reconnect, then Save again'
+      const held = [...ids.keys()].find((id) => locks.isLockedByOther(id))
       if (held === undefined) return null
       const owner = locks.lockOwner(held) ?? 'another editor'
       return `Not saved — ${owner} is editing it; Save again later`
     },
+    checkpoint: () => seq,
+    published: (checkpoint) => {
+      for (const [id, at] of ids) if (at <= checkpoint) ids.delete(id)
+    },
     clear: () => ids.clear(),
+    pending: () => [...ids.keys()],
   }
 }

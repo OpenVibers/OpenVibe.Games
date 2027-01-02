@@ -207,10 +207,21 @@ describe('architecture audit: completed systems keep their guarantees', () => {
     // The disconnected branch of the lock gate is offline editing by design,
     // and the save publishes the whole document with no lock in the way: the
     // ids it lets through must be remembered, and the save must ask first.
+    // They are taken from the document's own change stream, because undo,
+    // redo and the spawn move change it without passing through withLock.
+    const gate = fileText('apps/client/src/editor/collaboration/lockGate.ts')
+    expect(gate, 'offline edits come from the document').toMatch(
+      /doc\.subscribe[\s\S]*offlineEdits\.note\(/,
+    )
     const app = fileText('apps/client/src/editor/editorApp.ts')
-    expect(app, 'withLock should remember offline edits').toContain('offlineEdits.note(')
-    expect(app, 'the save should ask before it publishes').toContain('saveRefusal')
-    expect(fileText('apps/client/src/editor/net/saveController.ts')).toContain('opts.saveRefusal')
+    expect(app, 'the save should ask before it publishes').toContain('gate: lockGate.saveGate')
+    const save = fileText('apps/client/src/editor/net/saveController.ts')
+    expect(save, 'a stored save publishes what it carried').toContain('gate?.published(')
+    // Undo and redo go through the gate wherever they are offered.
+    for (const file of ['editorApp.ts', 'ui/editorUi.ts', 'devProbe.ts'])
+      expect(fileText(`apps/client/src/editor/${file}`), file).not.toMatch(
+        /history\.(undo|redo)\(\)/,
+      )
   })
 
   it('makes the harness probe obey the same gate', () => {
